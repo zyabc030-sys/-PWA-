@@ -1,0 +1,92 @@
+/* 阅读器主题系统：默认羊皮纸背景 */
+
+:root {
+  --bg-page: #F4ECD8;
+  --bg-surface: #EFE3C6;
+  --bg-panel: rgba(246, 238, 218, 0.96);
+  --text-primary: #3A2C1E;
+  --text-secondary: #76614A;
+  --text-muted: #9A846B;
+  --accent: #8B5A2B;
+  --accent-soft: rgba(139, 90, 43, 0.14);
+  --border-color: rgba(118, 97, 74, 0.2);
+  --shadow-panel: 0 -8px 30px rgba(58, 44, 30, 0.14);
+  --paper-vignette: radial-gradient(ellipse at center, rgba(255, 251, 240, 0.35) 0%, rgba(226, 206, 168, 0.45) 100%);
+  --paper-grain-opacity: 0.045;
+}
+
+/* 1. 羊皮纸 (默认) */
+[data-theme="parchment"] {
+  --bg-page: #F4ECD8;
+  --bg-surface: #EADBC0;
+  --bg-panel: rgba(247, 239, 220, 0.97);
+  --text-primary: #3A2C1E;
+  --text-secondary: #725D47;
+  --text-muted: #9B856B;
+  --accent: #8B5A2B;
+  --accent-soft: rgba(139, 90, 43, 0.14);
+  --border-color: rgba(114, 93, 71, 0.22);
+  --paper-vignette: radial-gradient(ellipse at center, rgba(255, 250, 236, 0.38) 0%, rgba(218, 196, 155, 0.45) 100%);
+  --paper-grain-opacity: 0.05;
+}
+
+/* 2. 暖杏黄 */
+[data-theme="warm"] {
+  --bg-page: #FBF0D9;
+  --bg-surface: #F3E4C5;
+  --bg-panel: rgba(252, 243, 224, 0.97);
+  --text-primary: #3D3124;
+  --text-secondary: #7B6A55;
+  --text-muted: #A3927C;
+  --accent: #B46927;
+  --accent-soft: rgba(180, 105, 39, 0.14);
+  --border-color: rgba(123, 106, 85, 0.18);
+  --paper-vignette: none;
+  --paper-grain-opacity: 0.02;
+}
+
+/* 3. 护眼绿 */
+[data-theme="green"] {
+  --bg-page: #CCE8CF;
+  --bg-surface: #BEE0C2;
+  --bg-panel: rgba(212, 237, 215, 0.97);
+  --text-primary: #1F3623;
+  --text-secondary: #48694D;
+  --text-muted: #6C8E71;
+  --accent: #2E7D4F;
+  --accent-soft: rgba(46, 125, 79, 0.14);
+  --border-color: rgba(31, 54, 35, 0.15);
+  --paper-vignette: none;
+  --paper-grain-opacity: 0.015;
+}
+
+/* 4. 极简白 */
+[data-theme="light"] {
+  --bg-page: #FAFAFA;
+  --bg-surface: #F0F0F2;
+  --bg-panel: rgba(255, 255, 255, 0.97);
+  --text-primary: #222226;
+  --text-secondary: #64646C;
+  --text-muted: #93939D;
+  --accent: #2563EB;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --border-color: rgba(0, 0, 0, 0.1);
+  --paper-vignette: none;
+  --paper-grain-opacity: 0;
+}
+
+/* 5. 夜间纯黑 (OLED) */
+[data-theme="dark"] {
+  --bg-page: #000000;
+  --bg-surface: #111215;
+  --bg-panel: rgba(16, 17, 20, 0.97);
+  --text-primary: #C4C6CE;
+  --text-secondary: #8A8D98;
+  --text-muted: #60636E;
+  --accent: #D4A373;
+  --accent-soft: rgba(212, 163, 115, 0.16);
+  --border-color: rgba(255, 255, 255, 0.12);
+  --shadow-panel: 0 -8px 30px rgba(0, 0, 0, 0.7);
+  --paper-vignette: none;
+  --paper-grain-opacity: 0;
+}

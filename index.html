@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="parchment">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4ECD8" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>墨卷 · 手机小说阅读器</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="./assets/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="stylesheet" href="./src/themes.css" />
+  <link rel="stylesheet" href="./src/styles.css" />
+</head>
+<body class="mode-phone">
+  <!-- 电脑端专属预览控制栏（手机访问时自动隐藏） -->
+  <header class="desktop-toolbar">
+    <div class="toolbar-left">
+      <strong>墨卷阅读器</strong>
+      <span class="toolbar-badge">电脑实时预览模式 · 无需重复安装</span>
+    </div>
+    <div class="toolbar-controls">
+      <button class="toolbar-btn" data-width="375">375px 小屏</button>
+      <button class="toolbar-btn active" data-width="390">390px 标准手机</button>
+      <button class="toolbar-btn" data-width="430">430px 大屏</button>
+      <button class="toolbar-btn" id="btnToggleFull">铺满屏幕</button>
+      <button class="toolbar-btn" id="btnDesktopImport">+ 导入 TXT 小说</button>
+    </div>
+  </header>
+
+  <main class="preview-stage">
+    <div class="phone-shell">
+      <div class="phone-notch" aria-hidden="true"></div>
+
+      <div class="reader-app" id="readerApp">
+        <div class="paper-texture" aria-hidden="true"></div>
+
+        <!-- 顶部常驻极简状态栏 -->
+        <div class="reader-status-bar">
+          <span class="status-chapter-name" id="statusChapterName">加载中...</span>
+          <span class="status-right">
+            <span class="status-bookmark-dot" id="statusBookmarkDot" title="当前位置已加书签" hidden>🔖</span>
+            <span id="statusProgress">0 / 0</span>
+            <span class="status-eta" id="statusEta"></span>
+          </span>
+        </div>
+
+        <!-- 正文阅读视口（翻页模式下点击左/中/右分栏控制翻页与菜单） -->
+        <div class="reader-viewport" id="readerViewport">
+          <article class="reader-article" id="readerArticle"></article>
+          <div class="page-offscreen-stage" id="pageOffscreenStage" aria-hidden="true"></div>
+          <div class="page-flip-layer" id="pageFlipLayer" aria-hidden="true"></div>
+        </div>
+
+        <!-- 顶部浮层导航 -->
+        <div class="hud-top" id="hudTop">
+          <button class="icon-btn" id="btnOpenBookshelf" title="书架">📚 书架</button>
+          <div class="hud-title" id="hudBookTitle">墨卷阅读</div>
+          <div class="hud-top-actions">
+            <button class="icon-btn bookmark-toggle-btn" id="btnToggleBookmark" title="添加/移除书签">🔖</button>
+            <button class="icon-btn" id="btnImportTxt" title="导入小说">＋ 导入</button>
+          </div>
+        </div>
+
+        <!-- 底部浮层控制 -->
+        <div class="hud-bottom" id="hudBottom">
+          <div class="hud-progress-row">
+            <span class="hud-progress-label" id="hudProgressLabel">章内进度</span>
+            <input
+              class="range-slider hud-progress-slider"
+              id="chapterProgressSlider"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              value="0"
+              aria-label="章内阅读进度"
+            />
+            <span class="hud-progress-value" id="hudProgressValue">0%</span>
+          </div>
+          <div class="hud-nav-row">
+            <button class="hud-action-item" id="btnPrevChapter">
+              <span class="hud-action-icon">‹</span>
+              <span>上一章</span>
+            </button>
+            <button class="hud-action-item" id="btnOpenToc">
+              <span class="hud-action-icon">☰</span>
+              <span>目录</span>
+            </button>
+            <button class="hud-action-item" id="btnOpenAi">
+              <span class="hud-action-icon">✨</span>
+              <span>AI 伴读</span>
+            </button>
+            <button class="hud-action-item" id="btnOpenSettings">
+              <span class="hud-action-icon">Aa</span>
+              <span>阅读设置</span>
+            </button>
+            <button class="hud-action-item" id="btnNextChapter">
+              <span class="hud-action-icon">›</span>
+              <span>下一章</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 跳转后 5 秒撤回浮层按钮 -->
+        <button class="jump-undo-btn" id="btnUndoJump" type="button" aria-hidden="true">
+          <span class="jump-undo-icon" aria-hidden="true">↶</span>
+          <span>返回原位置</span>
+        </button>
+
+        <!-- 长按段落轻量气泡菜单 -->
+        <div class="para-menu" id="paraMenu" role="menu" aria-label="段落操作菜单" aria-hidden="true">
+          <div class="para-menu-actions">
+            <button class="para-menu-btn" id="btnParaCopy" type="button">复制</button>
+            <span class="para-menu-sep" aria-hidden="true"></span>
+            <button class="para-menu-btn" id="btnParaHighlight" type="button">高亮划线</button>
+            <span class="para-menu-sep" aria-hidden="true"></span>
+            <button class="para-menu-btn" id="btnParaNote" type="button">写批注</button>
+          </div>
+          <div class="para-color-row" id="paraColorRow" aria-label="划线颜色">
+            <button class="para-color-dot" type="button" data-color="amber" title="琥珀黄" aria-label="琥珀黄"></button>
+            <button class="para-color-dot" type="button" data-color="green" title="青竹绿" aria-label="青竹绿"></button>
+            <button class="para-color-dot" type="button" data-color="blue" title="晴空蓝" aria-label="晴空蓝"></button>
+            <button class="para-color-dot" type="button" data-color="rose" title="绯樱粉" aria-label="绯樱粉"></button>
+          </div>
+        </div>
+
+        <!-- 遮罩 -->
+        <div class="sheet-backdrop" id="sheetBackdrop"></div>
+
+        <!-- 底部设置面板：主题 + 字体大小 + 行距 + 字体 -->
+        <section class="settings-sheet" id="settingsSheet" aria-label="阅读设置">
+          <div class="sheet-header">
+            <span>阅读设置</span>
+            <button class="icon-btn" id="btnCloseSettings">完成</button>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>背景主题</span>
+              <span id="themeNameLabel">羊皮纸（推荐）</span>
+            </div>
+            <div class="theme-swatches" id="themeSwatches">
+              <button class="theme-chip active" data-theme="parchment" data-label="羊皮纸（默认）">
+                <span class="theme-dot" style="background: #F4ECD8; color: #3A2C1E;">✦</span>
+                <span>羊皮纸</span>
+              </button>
+              <button class="theme-chip" data-theme="warm" data-label="暖杏黄">
+                <span class="theme-dot" style="background: #FBF0D9; color: #3D3124;"></span>
+                <span>暖杏黄</span>
+              </button>
+              <button class="theme-chip" data-theme="green" data-label="护眼绿">
+                <span class="theme-dot" style="background: #CCE8CF; color: #1F3623;"></span>
+                <span>护眼绿</span>
+              </button>
+              <button class="theme-chip" data-theme="light" data-label="极简白">
+                <span class="theme-dot" style="background: #FAFAFA; color: #222226;"></span>
+                <span>极简白</span>
+              </button>
+              <button class="theme-chip" data-theme="dark" data-label="夜间纯黑（OLED）">
+                <span class="theme-dot" style="background: #000000; color: #C4C6CE;">☾</span>
+                <span>纯黑</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>字体大小</span>
+              <span id="fontSizeValue">18px</span>
+            </div>
+            <div class="font-size-row">
+              <button class="step-btn" id="btnFontMinus">A-</button>
+              <input class="range-slider" id="fontSizeSlider" type="range" min="14" max="30" step="1" value="18" />
+              <button class="step-btn" id="btnFontPlus">A+</button>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>行间距</span>
+              <span id="lineHeightValue">1.85</span>
+            </div>
+            <div class="font-size-row">
+              <input class="range-slider" id="lineHeightSlider" type="range" min="1.4" max="2.3" step="0.05" value="1.85" />
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>段间距</span>
+              <span id="paragraphGapValue">0.85em</span>
+            </div>
+            <div class="font-size-row">
+              <input class="range-slider" id="paragraphGapSlider" type="range" min="0.4" max="1.8" step="0.05" value="0.85" />
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>左右页边距</span>
+              <span id="pagePaddingValue">22px</span>
+            </div>
+            <div class="font-size-row">
+              <input class="range-slider" id="pagePaddingSlider" type="range" min="12" max="40" step="2" value="22" />
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>字体风格</span>
+            </div>
+            <div class="font-family-row" id="fontFamilyRow">
+              <button class="pill-btn active" data-font="serif">宋体</button>
+              <button class="pill-btn" data-font="sans">黑体</button>
+              <button class="pill-btn" data-font="kaiti">楷体</button>
+              <button class="pill-btn" data-font="system">默认</button>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>翻页方式</span>
+              <button class="link-btn" id="btnOpenRegexFromSettings">自定义章节正则 ›</button>
+            </div>
+            <div class="page-mode-row" id="pageModeRow">
+              <button class="pill-btn active" data-pagemode="page">仿真翻页</button>
+              <button class="pill-btn" data-pagemode="scroll">上下滚动</button>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-label-row">
+              <span>数据备份与同步</span>
+              <span class="setting-sub-hint">不含原文与密钥</span>
+            </div>
+            <div class="backup-action-row">
+              <button class="pill-btn" id="btnExportBackupSettings" type="button">📤 导出 JSON 备份</button>
+              <button class="pill-btn" id="btnImportBackupSettings" type="button">📥 导入 JSON 恢复</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 自定义章节正则面板 -->
+        <section class="regex-sheet" id="regexSheet" aria-label="自定义章节正则">
+          <div class="sheet-header">
+            <span>自定义章节正则</span>
+            <button class="icon-btn" id="btnCloseRegex">✕</button>
+          </div>
+          <p class="regex-hint">输入 JS 正则表达式以匹配章节标题行（留空则仅用内置中英文规则）。</p>
+          <div class="regex-input-wrap">
+            <input type="text" id="regexInput" placeholder="例如: ^\s*第[0-9]+卷.*$" spellcheck="false" />
+            <div class="regex-status" id="regexStatus"></div>
+          </div>
+          <div class="regex-presets" id="regexPresets"></div>
+          <div class="regex-mode-row" id="regexModeRow">
+            <button class="pill-btn active" data-regexmode="append">追加到默认规则</button>
+            <button class="pill-btn" data-regexmode="only">仅用自定义规则</button>
+          </div>
+          <div class="regex-actions">
+            <button class="btn" id="btnResetRegex">清空重置</button>
+            <button class="btn btn-primary" id="btnApplyRegex">应用并重新分章</button>
+          </div>
+        </section>
+
+        <!-- 章节目录、书签、笔记与全文搜索抽屉 -->
+        <aside class="drawer" id="tocDrawer" aria-label="章节目录与工具">
+          <div class="drawer-header">
+            <div class="drawer-header-main">
+              <div class="drawer-tabs" id="tocTabs">
+                <button class="drawer-tab active" data-tab="toc">目录</button>
+                <button class="drawer-tab" data-tab="bookmarks">书签<span class="drawer-tab-count" id="bookmarkCount">0</span></button>
+                <button class="drawer-tab" data-tab="notes">笔记<span class="drawer-tab-count" id="noteCount">0</span></button>
+                <button class="drawer-tab" data-tab="search">全文搜索</button>
+              </div>
+              <div class="drawer-sub" id="tocSummary">自动识别章节中...</div>
+            </div>
+            <button class="icon-btn" id="btnCloseToc">✕</button>
+          </div>
+          <div class="drawer-search" id="tocSearchWrap">
+            <input type="search" id="tocSearchInput" placeholder="搜索章节名..." />
+            <button class="mini-action-btn" id="btnToggleTocOrder" title="切换正序/倒序">倒序</button>
+            <button class="mini-action-btn" id="btnTocTop" title="直达顶部">顶部</button>
+            <button class="mini-action-btn" id="btnTocBottom" title="直达底部">底部</button>
+            <button class="mini-action-btn" id="btnOpenRegexFromToc" title="自定义分章正则">正则</button>
+          </div>
+          <div class="drawer-search" id="fullSearchWrap" style="display: none;">
+            <input type="search" id="fullSearchInput" placeholder="输入全书关键词扫描..." />
+            <button class="mini-action-btn" id="btnClearFullSearch" type="button" title="清空关键词" hidden>清空</button>
+          </div>
+          <div class="drawer-list" id="tocList"></div>
+          <div class="drawer-list" id="bookmarkList" hidden></div>
+          <div class="drawer-list" id="noteList" hidden></div>
+          <div class="drawer-list" id="fullSearchList" hidden></div>
+        </aside>
+
+        <!-- 段落批注笔记编辑面板 -->
+        <section class="note-editor-sheet" id="noteEditorSheet" aria-label="段落批注笔记">
+          <div class="sheet-header">
+            <span>写批注笔记</span>
+            <button class="icon-btn" id="btnCloseNoteEditor" type="button">✕</button>
+          </div>
+          <div class="note-editor-quote" id="noteEditorQuote"></div>
+          <div class="note-editor-color-bar">
+            <span>划线颜色</span>
+            <div class="para-color-row" id="noteEditorColors">
+              <button class="para-color-dot active" type="button" data-color="amber" title="琥珀黄" aria-label="琥珀黄"></button>
+              <button class="para-color-dot" type="button" data-color="green" title="青竹绿" aria-label="青竹绿"></button>
+              <button class="para-color-dot" type="button" data-color="blue" title="晴空蓝" aria-label="晴空蓝"></button>
+              <button class="para-color-dot" type="button" data-color="rose" title="绯樱粉" aria-label="绯樱粉"></button>
+            </div>
+          </div>
+          <textarea
+            class="note-editor-textarea"
+            id="noteEditorInput"
+            rows="4"
+            placeholder="记录此刻的想法、伏笔推测或读书笔记（留空则仅保留高亮划线）..."
+          ></textarea>
+          <div class="note-editor-actions">
+            <button class="btn note-delete-btn" id="btnDeleteNoteEditor" type="button" hidden>删除</button>
+            <button class="btn" id="btnCancelNoteEditor" type="button">取消</button>
+            <button class="btn btn-primary" id="btnSaveNoteEditor" type="button" style="flex: 1;">保存笔记</button>
+          </div>
+        </section>
+
+        <!-- 书架抽屉 -->
+        <aside class="drawer" id="bookshelfDrawer" aria-label="我的书架">
+          <div class="drawer-header">
+            <div>
+              <div class="drawer-title">我的书架</div>
+              <div class="drawer-sub">支持本地 TXT 自动识别章节</div>
+            </div>
+            <button class="icon-btn" id="btnCloseBookshelf">✕</button>
+          </div>
+          <div class="bookshelf-stats-card" id="bookshelfStatsCard">
+            <div class="stats-grid">
+              <div class="stats-item">
+                <span class="stats-label">今日阅读</span>
+                <strong class="stats-value" id="statsTodayDuration">0 分钟</strong>
+              </div>
+              <div class="stats-item">
+                <span class="stats-label">今日字数</span>
+                <strong class="stats-value" id="statsTodayWords">0 字</strong>
+              </div>
+              <div class="stats-item">
+                <span class="stats-label">累计时长</span>
+                <strong class="stats-value" id="statsTotalDuration">0 分钟</strong>
+              </div>
+            </div>
+            <div class="stats-sub-row" id="statsSpeedHint">预计均速 450 字/分 · 仅页面可见且交互时计时</div>
+          </div>
+          <div class="drawer-list" id="bookshelfList"></div>
+          <div class="drawer-footer">
+            <button class="btn btn-primary" id="btnDrawerImport" style="width: 100%;">
+              导入本地 TXT 小说
+            </button>
+            <div class="drawer-backup-row">
+              <button class="btn drawer-backup-btn" id="btnExportBackupShelf" type="button">📤 导出备份</button>
+              <button class="btn drawer-backup-btn" id="btnImportBackupShelf" type="button">📥 导入恢复</button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 防剧透 AI 伴读面板 -->
+        <section class="ai-sheet" id="aiSheet" aria-label="AI 伴读">
+          <div class="sheet-header">
+            <div class="ai-header-left">
+              <span>✨ AI 伴读</span>
+              <span class="ai-spoiler-badge" id="aiSpoilerBadge">防剧透已开启</span>
+            </div>
+            <button class="icon-btn" id="btnCloseAi">✕</button>
+          </div>
+
+          <div class="ai-tabs" id="aiTabs">
+            <button class="drawer-tab active" data-aitab="summary">前情提要</button>
+            <button class="drawer-tab" data-aitab="characters">人物图谱</button>
+            <button class="drawer-tab" data-aitab="config">接口设置</button>
+          </div>
+
+          <!-- Tab 1: 前情提要 -->
+          <div class="ai-tab-body" id="aiTabSummary">
+            <div class="ai-range-bar">
+              <span id="aiSummaryRangeLabel">分析范围：准备中</span>
+              <span class="ai-cache-tag" id="aiSummaryCacheTag" hidden>已缓存</span>
+            </div>
+            <div class="ai-output-box" id="aiSummaryOutput">
+              <div class="empty-state">点击下方按钮，流式总结当前章之前的最近 5 章剧情（绝不剧透后续章节）。</div>
+            </div>
+            <div class="ai-action-row">
+              <button class="btn btn-primary" id="btnGenSummary" style="flex: 1;">生成前情提要</button>
+              <button class="btn" id="btnStopAi" hidden>停止生成</button>
+            </div>
+          </div>
+
+          <!-- Tab 2: 增量人物图谱 -->
+          <div class="ai-tab-body" id="aiTabCharacters" hidden>
+            <div class="ai-sync-bar">
+              <div class="ai-sync-info">
+                <div id="aiGraphSyncStatus">尚未分析人物</div>
+                <div class="ai-sync-hint" id="aiGraphSyncHint"></div>
+              </div>
+              <button class="btn btn-primary ai-sync-btn" id="btnSyncCharacters">同步人物</button>
+            </div>
+            <div class="ai-spoiler-notice" id="aiSpoilerNotice" hidden></div>
+            <div class="ai-search-row">
+              <input type="search" id="aiCharSearchInput" placeholder="秒查人名 / 别名（离线可用）..." />
+            </div>
+            <div class="ai-char-list" id="aiCharList"></div>
+            <div class="ai-qa-box">
+              <div class="ai-qa-answer" id="aiQaAnswer" hidden></div>
+              <div class="ai-qa-input-row">
+                <input type="text" id="aiQaInput" placeholder="追问已出场人物关系或事件（防剧透）..." />
+                <button class="btn btn-primary" id="btnAskAiChar">提问</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: AI 接口与安全设置 -->
+          <div class="ai-tab-body" id="aiTabConfig" hidden>
+            <div class="ai-security-card">
+              <strong>🔒 本地存储说明</strong>
+              <p>API Key 仅保存在本机浏览器的 <code>localStorage</code> 中，绝不上传第三方服务器（请求直接由你的设备发往所选服务商）。当前状态：<span id="aiKeyMaskedStatus">未设置</span></p>
+            </div>
+
+            <div class="ai-form-group">
+              <label for="aiPresetSelect">服务商预设</label>
+              <select id="aiPresetSelect"></select>
+              <div class="ai-model-note" id="aiPresetNote"></div>
+            </div>
+
+            <div class="ai-form-group">
+              <label for="aiModelSelect">推荐模型（或下方手动输入）</label>
+              <select id="aiModelSelect"></select>
+              <input type="text" id="aiModelInput" placeholder="手动输入模型名，如 deepseek-chat / gemini-2.5-flash" spellcheck="false" />
+            </div>
+
+            <div class="ai-form-group">
+              <label for="aiBaseUrlInput">API Base URL（OpenAI 兼容端点）</label>
+              <input type="url" id="aiBaseUrlInput" placeholder="https://api.deepseek.com/v1" spellcheck="false" />
+            </div>
+
+            <div class="ai-form-group">
+              <label for="aiApiKeyInput">API Key（仅本地保存，本地免密接口可留空）</label>
+              <div class="ai-key-input-row">
+                <input type="password" id="aiApiKeyInput" placeholder="粘贴 sk-... 密钥；本地 Ollama 等免密服务可留空" autocomplete="off" spellcheck="false" />
+                <button class="mini-action-btn" id="btnToggleKeyVisible" type="button">显示</button>
+                <button class="mini-action-btn" id="btnClearAiKey" type="button">清除</button>
+              </div>
+            </div>
+
+            <div class="ai-test-status" id="aiTestStatus"></div>
+
+            <div class="ai-action-row">
+              <button class="btn" id="btnTestAi">测试连接</button>
+              <button class="btn btn-primary" id="btnSaveAiConfig" style="flex: 1;">保存配置</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="toast" id="toast"></div>
+      </div>
+    </div>
+  </main>
+
+  <input type="file" id="txtFileInput" accept=".txt,text/plain" hidden />
+  <input type="file" id="backupFileInput" accept=".json,application/json" hidden />
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
