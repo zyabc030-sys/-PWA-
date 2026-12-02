@@ -250,6 +250,11 @@ body {
   overscroll-behavior: none;
 }
 
+.reader-app.mode-paginated .reader-viewport.is-touch-dragging {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .reader-app.mode-paginated .reader-article {
   max-width: none;
   margin: 0;
@@ -837,6 +842,12 @@ body {
 .page-mode-row {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.volume-key-row {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr;
   gap: 8px;
 }
 

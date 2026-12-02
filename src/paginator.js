@@ -715,7 +715,7 @@ function bindViewportGestures() {
   };
 
   const resetDrag = () => {
-    if (pointerId !== null) {
+    if (pointerId !== null && typeof pointerId === 'number') {
       try {
         if (els.readerViewport.hasPointerCapture(pointerId)) {
           els.readerViewport.releasePointerCapture(pointerId);
@@ -724,6 +724,7 @@ function bindViewportGestures() {
         // 忽略已释放的 pointerId
       }
     }
+    els.readerViewport.classList.remove('is-touch-dragging');
     pointerId = null;
     isHorizontalDrag = false;
     deltaX = 0;
@@ -754,8 +755,7 @@ function bindViewportGestures() {
     }
   });
 
-  els.readerViewport.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false || e.button !== 0 || e.target.closest('button')) return;
+  const beginGesture = (id, clientX, clientY, target, { isTouch = false } = {}) => {
     markReadingActivity();
     hadSelectionOnDown = hasActiveTextSelection();
     if (isParagraphMenuOpen()) {
@@ -767,22 +767,19 @@ function bindViewportGestures() {
     if (state.activePanel) return;
 
     // 段落长按手势识别（450ms 无明显位移）：同时兼容触屏与桌面端模拟器预览
-    const targetPara = !hadSelectionOnDown ? e.target.closest('.chapter-paragraph') : null;
+    const targetPara = !hadSelectionOnDown ? target?.closest?.('.chapter-paragraph') : null;
     clearParaPress();
     if (targetPara) {
-      const pressId = e.pointerId;
-      const pressX = e.clientX;
-      const pressY = e.clientY;
       const timer = setTimeout(() => {
-        if (!paraPress || paraPress.pointerId !== pressId) return;
+        if (!paraPress || paraPress.pointerId !== id) return;
         paraPress = null;
         if (isHorizontalDrag || state.activePanel || hasActiveTextSelection()) return;
         resetDrag();
         window.getSelection()?.removeAllRanges();
         lastLongPressEnd = Date.now();
-        openParagraphMenu(targetPara, { clientX: pressX, clientY: pressY });
+        openParagraphMenu(targetPara, { clientX, clientY });
       }, LONG_PRESS_DURATION_MS);
-      paraPress = { pointerId: pressId, paraEl: targetPara, startX: pressX, startY: pressY, timer };
+      paraPress = { pointerId: id, paraEl: targetPara, startX: clientX, startY: clientY, timer };
     }
 
     if (!isPaginatedMode()) return;
@@ -794,29 +791,29 @@ function bindViewportGestures() {
     }
 
     // 桌面鼠标在正文区域按下时保留原生划词选择能力（单击翻页仍由 click 分栏完成）
-    if (e.pointerType === 'mouse' && e.target.closest('.chapter-paragraph, .chapter-heading')) {
+    if (!isTouch && target?.closest?.('.chapter-paragraph, .chapter-heading')) {
       return;
     }
 
     // 若上次手势异常残留，先重置
-    if (pointerId !== null) finishPointer({ pointerId });
+    if (pointerId !== null) finishGesture(pointerId);
 
-    pointerId = e.pointerId;
-    startX = e.clientX;
-    startY = e.clientY;
+    pointerId = id;
+    startX = clientX;
+    startY = clientY;
     deltaX = 0;
     isHorizontalDrag = false;
     dragDir = null;
     dragFlip = null;
     startTime = Date.now();
-  });
+  };
 
-  const finishPointer = (e) => {
-    if (!e || typeof e.pointerId !== 'number' || paraPress?.pointerId === e.pointerId) {
+  const finishGesture = (id = null) => {
+    if (id === null || paraPress?.pointerId === id) {
       clearParaPress();
     }
     if (pointerId === null) return;
-    if (e && typeof e.pointerId === 'number' && e.pointerId !== pointerId) return;
+    if (id !== null && id !== pointerId) return;
 
     const wasDrag = isHorizontalDrag;
     const finalDx = deltaX;
@@ -844,42 +841,46 @@ function bindViewportGestures() {
     settleCoverFlip(currentFlip, shouldCommit);
   };
 
-  window.addEventListener('pointermove', (e) => {
-    if (paraPress && e.pointerId === paraPress.pointerId) {
-      if ((e.pointerType === 'mouse' && e.buttons === 0) || Math.hypot(e.clientX - paraPress.startX, e.clientY - paraPress.startY) > 10) {
+  const moveGesture = (id, clientX, clientY, { isTouch = false, touchEvent = null } = {}) => {
+    if (paraPress && id === paraPress.pointerId) {
+      if (Math.hypot(clientX - paraPress.startX, clientY - paraPress.startY) > 10) {
         clearParaPress();
       }
     }
 
-    if (pointerId === null || e.pointerId !== pointerId) return;
+    if (pointerId === null || id !== pointerId) return;
 
-    // 鼠标脱手兜底检测：仅对 mouse 判断 buttons === 0，避免部分移动端浏览器在 touch pointermove 时上报 0 导致误中断
-    if (e.pointerType === 'mouse' && e.buttons === 0) {
-      finishPointer(e);
-      return;
-    }
-
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
+    const dx = clientX - startX;
+    const dy = clientY - startY;
 
     if (!isHorizontalDrag) {
       if (hasActiveTextSelection()) {
         resetDrag();
         return;
       }
-      if (Math.abs(dx) >= 8 && Math.abs(dx) >= Math.abs(dy) * 0.9) {
+      if (Math.abs(dx) >= 8 && Math.abs(dx) >= Math.abs(dy) * 0.85) {
         clearParaPress();
         isHorizontalDrag = true;
+        els.readerViewport.classList.add('is-touch-dragging');
         window.getSelection()?.removeAllRanges();
-        try {
-          els.readerViewport.setPointerCapture(pointerId);
-        } catch {
-          // 忽略不支持的环境
+        if (touchEvent?.cancelable) {
+          touchEvent.preventDefault();
+        }
+        if (!isTouch && typeof id === 'number') {
+          try {
+            els.readerViewport.setPointerCapture(id);
+          } catch {
+            // 忽略不支持的环境
+          }
         }
       } else if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx) * 1.6) {
         resetDrag();
       }
       return;
+    }
+
+    if (touchEvent?.cancelable) {
+      touchEvent.preventDefault();
     }
 
     deltaX = dx;
@@ -923,19 +924,77 @@ function bindViewportGestures() {
       const clamped = Math.max(0, Math.min(width, dx));
       dragFlip.sheet.style.transform = `translate3d(${-width + clamped}px, 0, 0)`;
     }
+  };
+
+  // 移动端原生 Touch 事件处理（避免部分手机浏览器/PWA 对 PointerEvent 拦截或提前 cancel）
+  els.readerViewport.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || e.target.closest('button')) return;
+    const t = e.touches[0];
+    beginGesture(`touch:${t.identifier}`, t.clientX, t.clientY, e.target, { isTouch: true });
+  }, { passive: true });
+
+  window.addEventListener('touchmove', (e) => {
+    if (pointerId === null && !paraPress) return;
+    const activeId = typeof pointerId === 'string' && pointerId.startsWith('touch:')
+      ? Number(pointerId.slice(6))
+      : (typeof paraPress?.pointerId === 'string' && paraPress.pointerId.startsWith('touch:')
+        ? Number(paraPress.pointerId.slice(6))
+        : null);
+    if (activeId === null) return;
+    const touch = Array.from(e.touches).find((t) => t.identifier === activeId);
+    if (!touch) return;
+    moveGesture(`touch:${touch.identifier}`, touch.clientX, touch.clientY, { isTouch: true, touchEvent: e });
+  }, { passive: false });
+
+  window.addEventListener('touchend', (e) => {
+    for (const t of Array.from(e.changedTouches)) {
+      finishGesture(`touch:${t.identifier}`);
+    }
+    if (e.touches.length === 0 && typeof pointerId === 'string' && pointerId.startsWith('touch:')) {
+      finishGesture(pointerId);
+    }
+  }, { passive: true });
+
+  window.addEventListener('touchcancel', (e) => {
+    for (const t of Array.from(e.changedTouches)) {
+      finishGesture(`touch:${t.identifier}`);
+    }
+  }, { passive: true });
+
+  // 桌面端鼠标 / 手写笔 Pointer 事件处理（touch 交由上方原生 TouchEvent 处理，避免重复触发）
+  els.readerViewport.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') return;
+    if (e.isPrimary === false || e.button !== 0 || e.target.closest('button')) return;
+    beginGesture(e.pointerId, e.clientX, e.clientY, e.target, { isTouch: false });
   });
 
-  window.addEventListener('pointerup', finishPointer);
-  window.addEventListener('pointercancel', finishPointer);
-  window.addEventListener('mouseup', () => {
-    if (pointerId !== null) finishPointer();
+  window.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return;
+    if (paraPress && e.pointerId === paraPress.pointerId && e.pointerType === 'mouse' && e.buttons === 0) {
+      clearParaPress();
+    }
+    if (pointerId === e.pointerId && e.pointerType === 'mouse' && e.buttons === 0) {
+      finishGesture(e.pointerId);
+      return;
+    }
+    moveGesture(e.pointerId, e.clientX, e.clientY, { isTouch: false });
   });
-  els.readerViewport.addEventListener('lostpointercapture', finishPointer);
-  window.addEventListener('blur', () => finishPointer());
-  window.addEventListener('touchend', (e) => {
-    if (pointerId !== null && e.touches.length === 0) finishPointer();
-  }, { passive: true });
-  window.addEventListener('touchcancel', () => finishPointer(), { passive: true });
+
+  window.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch') return;
+    finishGesture(e.pointerId);
+  });
+  window.addEventListener('pointercancel', (e) => {
+    if (e.pointerType === 'touch') return;
+    finishGesture(e.pointerId);
+  });
+  window.addEventListener('mouseup', () => {
+    if (typeof pointerId === 'number') finishGesture(pointerId);
+  });
+  els.readerViewport.addEventListener('lostpointercapture', (e) => {
+    if (e.pointerType !== 'touch') finishGesture(e.pointerId);
+  });
+  window.addEventListener('blur', () => finishGesture());
 
   // 点击交互：翻页模式下左/中/右分栏，滚动模式下直接切换 HUD
   els.readerViewport.addEventListener('click', (e) => {
@@ -985,6 +1044,67 @@ function bindViewportGestures() {
   });
 }
 
+/**
+ * 统一处理音量键翻页（供浏览器键盘事件与未来 APK 原生壳 JS Bridge 共用）
+ * @param {'up' | 'down' | -1 | 1} direction - 'up' / -1 上一页，'down' / 1 下一页
+ * @returns {boolean} 返回 true 表示已消费该按键（原生壳应拦截系统音量调节）；返回 false 表示放行给系统
+ */
+export function handleVolumeKey(direction) {
+  if (!state.settings.volumeKeyTurnPage) return false;
+  if (!state.currentBook) return false;
+  if (state.activePanel) return false;
+
+  const activeEl = document.activeElement;
+  if (activeEl && (activeEl.closest('input, textarea, select') || activeEl.isContentEditable)) {
+    return false;
+  }
+
+  let delta = 0;
+  if (direction === 'up' || direction === -1 || direction === 'AudioVolumeUp' || direction === 'VolumeUp') {
+    delta = -1;
+  } else if (direction === 'down' || direction === 1 || direction === 'AudioVolumeDown' || direction === 'VolumeDown') {
+    delta = 1;
+  } else {
+    return false;
+  }
+
+  if (state.hudVisible) {
+    hooks.onSetHudVisible(false);
+  }
+
+  if (isPaginatedMode()) {
+    turnPage(delta);
+    return true;
+  }
+
+  // 上下滚动模式：按约 85% 屏高平滑滚动，触底/触顶时自动跨章
+  const viewport = els.readerViewport;
+  const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+  const step = Math.max(120, Math.round(viewport.clientHeight * 0.85));
+
+  if (delta > 0) {
+    if (viewport.scrollTop >= maxScroll - 4) {
+      if (state.currentChapterIndex < state.currentBook.chapters.length - 1) {
+        hooks.onGoToChapter(state.currentChapterIndex + 1, { scrollTop: 0 });
+      } else {
+        showToast('已经是最后一页了');
+      }
+    } else {
+      viewport.scrollBy({ top: step, behavior: 'smooth' });
+    }
+  } else if (viewport.scrollTop <= 4) {
+    if (state.currentChapterIndex > 0) {
+      hooks.onGoToChapter(state.currentChapterIndex - 1, { ratio: 1 });
+    } else {
+      showToast('已经是第一页了');
+    }
+  } else {
+    viewport.scrollBy({ top: -step, behavior: 'smooth' });
+  }
+
+  return true;
+}
+
 export function initPaginator(nextHooks = {}) {
   hooks = { ...hooks, ...nextHooks };
   bindViewportGestures();
@@ -1025,9 +1145,23 @@ export function initPaginator(nextHooks = {}) {
     ro.observe(els.readerViewport);
   }
 
-  // 键盘翻页支持（桌面端预览友好）
+  // 键盘翻页支持（桌面端预览友好 + 电纸书/支持设备音量键）
   document.addEventListener('keydown', (e) => {
     if (state.activePanel || e.target.closest('input, textarea')) return;
+
+    if (e.key === 'AudioVolumeUp' || e.key === 'VolumeUp') {
+      if (handleVolumeKey('up')) {
+        e.preventDefault();
+      }
+      return;
+    }
+    if (e.key === 'AudioVolumeDown' || e.key === 'VolumeDown') {
+      if (handleVolumeKey('down')) {
+        e.preventDefault();
+      }
+      return;
+    }
+
     if (!isPaginatedMode()) return;
     if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
       e.preventDefault();
@@ -1035,6 +1169,25 @@ export function initPaginator(nextHooks = {}) {
     } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
       e.preventDefault();
       turnPage(-1);
+    }
+  });
+
+  // 预留原生 APK 壳（Capacitor / Android WebView）JS Bridge 接口
+  window.mojuanBridge = {
+    ...(window.mojuanBridge || {}),
+    handleVolumeKey,
+    isVolumeKeyEnabled: () => Boolean(state.settings.volumeKeyTurnPage),
+    canInterceptVolumeKey: () => Boolean(
+      state.settings.volumeKeyTurnPage &&
+      state.currentBook &&
+      !state.activePanel
+    )
+  };
+
+  window.addEventListener('mojuan:volume-key', (e) => {
+    const dir = e?.detail?.direction ?? e?.detail;
+    if (handleVolumeKey(dir)) {
+      e.preventDefault();
     }
   });
 }

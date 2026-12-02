@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mojuan-reader-v15';
+const CACHE_NAME = 'mojuan-reader-v16';
 const ASSETS = [
   './',
   './index.html',
