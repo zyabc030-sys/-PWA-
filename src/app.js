@@ -90,6 +90,11 @@ function applySettings({ skipRelayout = false } = {}) {
     btn.classList.toggle('active', btn.dataset.pagemode === normalizedPageMode);
   });
 
+  const volumeKeyEnabled = Boolean(state.settings.volumeKeyTurnPage);
+  els.volumeKeyRow?.querySelectorAll('.pill-btn').forEach((btn) => {
+    btn.classList.toggle('active', (btn.dataset.volumekey === 'on') === volumeKeyEnabled);
+  });
+
   // 同步桌面端预览模式
   document.body.classList.toggle('mode-phone', previewMode !== 'full');
   document.body.classList.toggle('mode-full', previewMode === 'full');
@@ -355,6 +360,21 @@ function bindTopLevelEvents() {
       scroll: '已切换为上下滚动'
     };
     showToast(labels[state.settings.pageMode] || '已切换翻页方式');
+  });
+
+  // 音量键翻页开关（兼容电纸书键盘事件及未来 APK 原生壳桥接）
+  els.volumeKeyRow?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-btn');
+    if (!btn) return;
+    const nextEnabled = btn.dataset.volumekey === 'on';
+    if (Boolean(state.settings.volumeKeyTurnPage) === nextEnabled) return;
+    state.settings.volumeKeyTurnPage = nextEnabled;
+    applySettings({ skipRelayout: true });
+    showToast(
+      nextEnabled
+        ? '已开启音量键翻页（普通手机浏览器需套 APK 壳生效）'
+        : '已关闭音量键翻页'
+    );
   });
 
   // 主题切换

@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
   pagePaddingX: 22,   // 左右页边距 (px)
   fontFamily: 'serif',
   pageMode: 'page',   // page (仿真翻页) | slide (左右滑动) | scroll (上下滚动)
+  volumeKeyTurnPage: false, // 音量键翻页（需 APK 原生壳或支持硬件键的设备）
   customChapterRegex: '',
   customRegexMode: 'append', // append | only
   currentBookId: 'sample-book-1',

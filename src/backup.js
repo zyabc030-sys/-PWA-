@@ -29,6 +29,7 @@ const PORTABLE_SETTING_KEYS = [
   'pagePaddingX',
   'fontFamily',
   'pageMode',
+  'volumeKeyTurnPage',
   'customChapterRegex',
   'customRegexMode'
 ];
@@ -288,6 +289,7 @@ export async function importBackupFile(file) {
       state.settings.lineHeight = Math.max(1.4, Math.min(2.3, Number(state.settings.lineHeight) || DEFAULT_SETTINGS.lineHeight));
       state.settings.paragraphGap = Math.max(0.4, Math.min(1.8, Number(state.settings.paragraphGap) || DEFAULT_SETTINGS.paragraphGap));
       state.settings.pagePaddingX = Math.max(12, Math.min(40, Number(state.settings.pagePaddingX) || DEFAULT_SETTINGS.pagePaddingX));
+      state.settings.volumeKeyTurnPage = Boolean(state.settings.volumeKeyTurnPage);
     }
 
     // 2. 合并阅读统计

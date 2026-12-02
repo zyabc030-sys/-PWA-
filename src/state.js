@@ -144,6 +144,7 @@ export const els = {
   pagePaddingValue: document.getElementById('pagePaddingValue'),
   fontFamilyRow: document.getElementById('fontFamilyRow'),
   pageModeRow: document.getElementById('pageModeRow'),
+  volumeKeyRow: document.getElementById('volumeKeyRow'),
   btnToggleFull: document.getElementById('btnToggleFull'),
   btnOpenAi: document.getElementById('btnOpenAi'),
   btnCloseAi: document.getElementById('btnCloseAi'),
