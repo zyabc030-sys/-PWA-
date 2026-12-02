@@ -73,7 +73,7 @@ function extractCurrentExcerpt() {
   const viewportRect = els.readerViewport.getBoundingClientRect();
   const isNodeVisible = (node) => {
     const rect = node.getBoundingClientRect();
-    if (state.settings.pageMode === 'page') {
+    if (state.settings.pageMode !== 'scroll') {
       return rect.right > viewportRect.left + 8 && rect.left < viewportRect.right - 8;
     }
     return rect.bottom > viewportRect.top + 10;

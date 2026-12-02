@@ -1,6 +1,7 @@
 import {
   els,
   getCurrentProgressRatio,
+  isPaginatedMode,
   showToast,
   state
 } from './state.js';
@@ -100,7 +101,7 @@ export function syncCurrentChapterHighlights({ recalc = false } = {}) {
     applyParagraphHighlightStyle(p, Number.isNaN(pIdx) ? null : map.get(pIdx) || null);
   }
   hooks.onInvalidatePrevChapterCache();
-  if (recalc && state.settings.pageMode === 'page') {
+  if (recalc && isPaginatedMode()) {
     const ratio = getCurrentProgressRatio();
     requestAnimationFrame(() => hooks.onRecalcPagination(ratio));
   }

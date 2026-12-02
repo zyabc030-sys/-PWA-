@@ -141,7 +141,7 @@ export function getChapterRemainingEta(book, chapterIndex, opts = {}) {
   }
 
   let remainingRatio = 1;
-  if (opts.pageMode === 'page' && typeof opts.totalPages === 'number' && opts.totalPages >= 1) {
+  if (opts.pageMode !== 'scroll' && typeof opts.totalPages === 'number' && opts.totalPages >= 1) {
     const safePage = Math.max(0, Math.min(opts.currentPage || 0, opts.totalPages - 1));
     remainingRatio = Math.max(0, (opts.totalPages - safePage) / opts.totalPages);
   } else {

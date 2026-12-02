@@ -190,8 +190,12 @@ export function showToast(msg) {
   toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2200);
 }
 
+export function isPaginatedMode(mode = state.settings.pageMode) {
+  return mode !== 'scroll';
+}
+
 export function getCurrentProgressRatio() {
-  if (state.settings.pageMode === 'page') {
+  if (isPaginatedMode()) {
     return state.totalPages > 1 ? state.currentPage / (state.totalPages - 1) : 0;
   }
   const maxScroll = Math.max(1, els.readerViewport.scrollHeight - els.readerViewport.clientHeight);

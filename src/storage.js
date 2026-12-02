@@ -20,7 +20,7 @@ export const DEFAULT_SETTINGS = {
   paragraphGap: 0.85, // 段间距 (em)
   pagePaddingX: 22,   // 左右页边距 (px)
   fontFamily: 'serif',
-  pageMode: 'page',   // page (仿真翻页) | scroll (上下滚动)
+  pageMode: 'page',   // page (仿真翻页) | slide (左右滑动) | scroll (上下滚动)
   customChapterRegex: '',
   customRegexMode: 'append', // append | only
   currentBookId: 'sample-book-1',

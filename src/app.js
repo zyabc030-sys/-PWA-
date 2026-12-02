@@ -20,6 +20,7 @@ import {
   THEME_META_COLORS,
   els,
   getCurrentProgressRatio,
+  isPaginatedMode,
   persistReadingProgress,
   showToast,
   state
@@ -46,7 +47,8 @@ function applySettings({ skipRelayout = false } = {}) {
     previewMode,
     phoneWidth
   } = state.settings;
-  const isPaginated = pageMode !== 'scroll';
+  const normalizedPageMode = pageMode === 'scroll' ? 'scroll' : (pageMode === 'slide' ? 'slide' : 'page');
+  const isPaginated = isPaginatedMode(normalizedPageMode);
   const safeParagraphGap = Number(paragraphGap) || 0.85;
   const safePaddingX = Number(pagePaddingX) || 22;
 
@@ -85,7 +87,7 @@ function applySettings({ skipRelayout = false } = {}) {
   });
 
   els.pageModeRow.querySelectorAll('.pill-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.pagemode === (isPaginated ? 'page' : 'scroll'));
+    btn.classList.toggle('active', btn.dataset.pagemode === normalizedPageMode);
   });
 
   // 同步桌面端预览模式
@@ -163,12 +165,12 @@ function restoreJumpUndo() {
   if (!target || !state.currentBook || target.bookId !== state.currentBook.id) return;
 
   if (target.chapterIndex === state.currentChapterIndex) {
-    if (state.settings.pageMode === 'page') {
+    if (isPaginatedMode()) {
       jumpToPage(target.page);
     } else {
       jumpToRatio(target.ratio);
     }
-  } else if (state.settings.pageMode === 'page') {
+  } else if (isPaginatedMode()) {
     renderChapter(target.chapterIndex, { page: target.page });
   } else {
     renderChapter(target.chapterIndex, { ratio: target.ratio });
@@ -179,7 +181,7 @@ function restoreJumpUndo() {
 function syncHudProgressSlider() {
   if (!state.currentBook || isDraggingProgressSlider) return;
 
-  if (state.settings.pageMode === 'page') {
+  if (isPaginatedMode()) {
     const total = Math.max(1, state.totalPages);
     els.hudProgressLabel.textContent = '本章页码';
     if (total <= 1) {
@@ -305,7 +307,7 @@ function bindTopLevelEvents() {
     beginSliderTrack();
     isDraggingProgressSlider = true;
     const rawVal = Number(e.target.value);
-    if (state.settings.pageMode === 'page') {
+    if (isPaginatedMode()) {
       jumpToPage(rawVal, { skipPersist: true });
       els.hudProgressValue.textContent = `${state.currentPage + 1} / ${state.totalPages} 页`;
     } else {
@@ -319,7 +321,7 @@ function bindTopLevelEvents() {
     isDraggingProgressSlider = false;
     persistReadingProgress();
     if (sliderDragOrigin && state.currentBook) {
-      const moved = state.settings.pageMode === 'page'
+      const moved = isPaginatedMode()
         ? state.currentPage !== sliderDragOrigin.page
         : Math.abs(getCurrentProgressRatio() - sliderDragOrigin.ratio) >= 0.02;
       if (moved) showJumpUndo(sliderDragOrigin);
@@ -347,7 +349,12 @@ function bindTopLevelEvents() {
     if (!btn) return;
     state.settings.pageMode = btn.dataset.pagemode;
     applySettings();
-    showToast(state.settings.pageMode === 'page' ? '已切换为仿真翻页' : '已切换为上下滚动');
+    const labels = {
+      page: '已切换为仿真翻页（支持左右滑动与点击）',
+      slide: '已切换为左右滑动（支持左右滑动与点击）',
+      scroll: '已切换为上下滚动'
+    };
+    showToast(labels[state.settings.pageMode] || '已切换翻页方式');
   });
 
   // 主题切换

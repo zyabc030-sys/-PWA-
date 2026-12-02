@@ -15,6 +15,7 @@ import {
   LONG_PRESS_DURATION_MS,
   els,
   getCurrentProgressRatio,
+  isPaginatedMode,
   persistReadingProgress,
   showToast,
   state
@@ -163,7 +164,7 @@ function ensurePrevChapterSnapshot(targetChapterIndex) {
 }
 
 function schedulePrevChapterWarmup() {
-  if (state.settings.pageMode !== 'page' || !state.currentBook) return;
+  if (!isPaginatedMode() || !state.currentBook) return;
   const prevIdx = state.currentChapterIndex - 1;
   if (prevIdx < 0 || state.currentPage > 2) return;
 
@@ -180,7 +181,7 @@ function schedulePrevChapterWarmup() {
     prevWarmupTimer = null;
     prevWarmupIdleId = null;
     if (
-      state.settings.pageMode !== 'page' ||
+      !isPaginatedMode() ||
       !state.currentBook ||
       state.currentChapterIndex - 1 !== prevIdx ||
       activeFlip
@@ -204,7 +205,7 @@ export function updateStatusBar() {
   if (!chapter) return;
 
   els.statusChapterName.textContent = chapter.title;
-  if (state.settings.pageMode === 'page') {
+  if (isPaginatedMode()) {
     els.statusProgress.textContent = `${state.currentPage + 1}/${state.totalPages} 页 · ${state.currentChapterIndex + 1}/${book.chapters.length} 章`;
   } else {
     const maxScroll = els.readerViewport.scrollHeight - els.readerViewport.clientHeight;
@@ -226,7 +227,7 @@ export function updateStatusBar() {
 }
 
 export function jumpToPage(targetPage, { skipPersist = false } = {}) {
-  if (state.settings.pageMode !== 'page' || !state.currentBook) return;
+  if (!isPaginatedMode() || !state.currentBook) return;
   finishActiveFlip();
   const safePage = Math.max(0, Math.min(Math.round(targetPage), Math.max(0, state.totalPages - 1)));
   state.currentPage = safePage;
@@ -253,7 +254,7 @@ export function jumpToParagraph(paragraphIndex, { skipPersist = false, flash = t
   const p = els.readerArticle.querySelector(`.chapter-paragraph[data-para-index="${paragraphIndex}"]`);
   if (!p) return false;
 
-  if (state.settings.pageMode === 'page') {
+  if (isPaginatedMode()) {
     finishActiveFlip();
     const articleRect = els.readerArticle.getBoundingClientRect();
     const pRect = p.getBoundingClientRect();
@@ -282,7 +283,7 @@ export function jumpToParagraph(paragraphIndex, { skipPersist = false, flash = t
 export function jumpToRatio(targetRatio, { skipPersist = false } = {}) {
   if (!state.currentBook) return;
   const clamped = Math.max(0, Math.min(1, Number(targetRatio) || 0));
-  if (state.settings.pageMode === 'page') {
+  if (isPaginatedMode()) {
     const page = Math.round(clamped * Math.max(0, state.totalPages - 1));
     jumpToPage(page, { skipPersist });
     return;
@@ -307,9 +308,9 @@ function finishActiveFlip() {
   activeFlip = null;
 }
 
-function createFlipSheetFromArticleNode(sourceArticle, pageOverride = null, stepOverride = null) {
+function createFlipSheetFromArticleNode(sourceArticle, pageOverride = null, stepOverride = null, { isSlide = false } = {}) {
   const sheet = document.createElement('div');
-  sheet.className = 'page-flip-sheet';
+  sheet.className = isSlide ? 'page-flip-sheet is-slide' : 'page-flip-sheet';
   const clone = sourceArticle.cloneNode(true);
   clone.removeAttribute('id');
   if (typeof pageOverride === 'number') {
@@ -330,8 +331,8 @@ function hasPageInDirection(delta) {
 }
 
 /**
- * 准备一次覆盖掀页（可由点击直接触发，也可由手指拖拽触发）
- * - direction === 'next': 覆盖层展示当前页，底层立刻切到下一页；覆盖层向左掀开露出下一页
+ * 准备一次翻页过渡（支持仿真覆盖掀页与左右平移滑动，可由点击或手指拖拽触发）
+ * - direction === 'next': 覆盖层展示当前页，底层立刻切到下一页
  * - direction === 'prev': 覆盖层展示上一页（跨章时取离屏缓存快照，不拆建主视图），底层保持当前页
  */
 function beginCoverFlip(direction) {
@@ -340,16 +341,14 @@ function beginCoverFlip(direction) {
   const book = state.currentBook;
   if (!book) return null;
 
+  const style = state.settings.pageMode === 'slide' ? 'slide' : 'cover';
   const originChapter = state.currentChapterIndex;
   const originPage = state.currentPage;
 
   if (direction === 'next') {
     if (!hasPageInDirection(1)) return null;
 
-    const sheet = createFlipSheetFromArticleNode(els.readerArticle);
-    sheet.style.transform = 'translate3d(0px, 0, 0)';
-    els.pageFlipLayer.innerHTML = '';
-    els.pageFlipLayer.appendChild(sheet);
+    const currentSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, { isSlide: style === 'slide' });
 
     // 底层同步切到下一页（章内或跨章）
     if (originPage < state.totalPages - 1) {
@@ -359,7 +358,7 @@ function beginCoverFlip(direction) {
       persistReadingProgress();
     } else {
       // 顺手将当前章末页快照存入离屏缓存，若用户随即往回翻页可零开销命中
-      const cachedClone = sheet.firstElementChild?.cloneNode(true);
+      const cachedClone = currentSheet.firstElementChild?.cloneNode(true);
       if (cachedClone) {
         const padX = Number(state.settings.pagePaddingX) || 22;
         const pageGap = padX * 2;
@@ -378,9 +377,28 @@ function beginCoverFlip(direction) {
       renderChapter(originChapter + 1, { page: 0, sync: true, skipStats: true });
     }
 
+    let motionEl = currentSheet;
+    els.pageFlipLayer.innerHTML = '';
+    if (style === 'slide') {
+      const track = document.createElement('div');
+      track.className = 'page-slide-track';
+      currentSheet.style.transform = 'translate3d(0, 0, 0)';
+      const nextSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, { isSlide: true });
+      nextSheet.style.transform = 'translate3d(100%, 0, 0)';
+      track.appendChild(currentSheet);
+      track.appendChild(nextSheet);
+      track.style.transform = 'translate3d(0px, 0, 0)';
+      els.pageFlipLayer.appendChild(track);
+      motionEl = track;
+    } else {
+      currentSheet.style.transform = 'translate3d(0px, 0, 0)';
+      els.pageFlipLayer.appendChild(currentSheet);
+    }
+
     const flip = {
+      style,
       direction: 'next',
-      sheet,
+      sheet: motionEl,
       originChapter,
       originPage,
       timer: null,
@@ -395,28 +413,43 @@ function beginCoverFlip(direction) {
 
   let targetChapter = originChapter;
   let targetPage = originPage - 1;
-  let sheet = null;
+  let prevSheet = null;
 
   if (originPage > 0) {
     // 章内向后翻页：直接基于当前文章节点克隆并偏移到上一页，免去修改底层状态再回滚
-    sheet = createFlipSheetFromArticleNode(els.readerArticle, targetPage, state.pageStep);
+    prevSheet = createFlipSheetFromArticleNode(els.readerArticle, targetPage, state.pageStep, { isSlide: style === 'slide' });
   } else {
     // 跨章向后翻页：直接使用离屏缓存的上一章末页排版快照，主 readerArticle 零拆建零重排
     targetChapter = originChapter - 1;
     const snap = ensurePrevChapterSnapshot(targetChapter);
     if (!snap) return null;
     targetPage = snap.lastPage;
-    sheet = createFlipSheetFromArticleNode(snap.articleNode);
+    prevSheet = createFlipSheetFromArticleNode(snap.articleNode, null, null, { isSlide: style === 'slide' });
   }
 
   const width = Math.max(1, els.readerViewport.clientWidth);
-  sheet.style.transform = `translate3d(${-width * 1.08}px, 0, 0)`;
+  let motionEl = prevSheet;
   els.pageFlipLayer.innerHTML = '';
-  els.pageFlipLayer.appendChild(sheet);
+  if (style === 'slide') {
+    const track = document.createElement('div');
+    track.className = 'page-slide-track';
+    prevSheet.style.transform = 'translate3d(-100%, 0, 0)';
+    const currentSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, { isSlide: true });
+    currentSheet.style.transform = 'translate3d(0, 0, 0)';
+    track.appendChild(prevSheet);
+    track.appendChild(currentSheet);
+    track.style.transform = 'translate3d(0px, 0, 0)';
+    els.pageFlipLayer.appendChild(track);
+    motionEl = track;
+  } else {
+    prevSheet.style.transform = `translate3d(${-width * 1.08}px, 0, 0)`;
+    els.pageFlipLayer.appendChild(prevSheet);
+  }
 
   const flip = {
+    style,
     direction: 'prev',
-    sheet,
+    sheet: motionEl,
     originChapter,
     originPage,
     targetChapter,
@@ -460,8 +493,9 @@ function adoptCachedPrevChapter(targetChapter, fallbackTargetPage) {
 
 function settleCoverFlip(flip, commit) {
   if (!flip) return;
-  const { sheet, direction, originChapter, originPage, targetChapter, targetPage } = flip;
+  const { style, sheet, direction, originChapter, originPage, targetChapter, targetPage } = flip;
   const width = Math.max(1, els.readerViewport.clientWidth);
+  const isSlide = style === 'slide';
 
   sheet.classList.remove('is-dragging');
   // 强制回流使过渡动画从当前拖拽位置顺滑启动
@@ -469,7 +503,7 @@ function settleCoverFlip(flip, commit) {
 
   if (direction === 'next') {
     if (commit) {
-      sheet.style.transform = `translate3d(${-width * 1.08}px, 0, 0)`;
+      sheet.style.transform = `translate3d(${isSlide ? -width : -width * 1.08}px, 0, 0)`;
       markReadingActivity();
       syncReadingPosition({ isJump: false });
       flip.onFinish = null;
@@ -488,7 +522,7 @@ function settleCoverFlip(flip, commit) {
     }
   } else {
     if (commit) {
-      sheet.style.transform = 'translate3d(0px, 0, 0)';
+      sheet.style.transform = isSlide ? `translate3d(${width}px, 0, 0)` : 'translate3d(0px, 0, 0)';
       markReadingActivity();
       flip.onFinish = () => {
         if (targetChapter !== originChapter) {
@@ -503,7 +537,7 @@ function settleCoverFlip(flip, commit) {
         }
       };
     } else {
-      sheet.style.transform = `translate3d(${-width * 1.08}px, 0, 0)`;
+      sheet.style.transform = isSlide ? 'translate3d(0px, 0, 0)' : `translate3d(${-width * 1.08}px, 0, 0)`;
       flip.onFinish = null;
     }
   }
@@ -516,7 +550,7 @@ function settleCoverFlip(flip, commit) {
 }
 
 export function recalcPagination(targetRatio = null, targetPage = null, skipPersist = false) {
-  if (state.settings.pageMode !== 'page' || !state.currentBook) return;
+  if (!isPaginatedMode() || !state.currentBook) return;
 
   const viewportWidth = els.readerViewport.clientWidth;
   if (viewportWidth <= 0) return;
@@ -590,7 +624,7 @@ export function renderChapter(chapterIndex, opts = {}) {
 
   const hasParaTarget = typeof opts.paragraphIndex === 'number' && !Number.isNaN(opts.paragraphIndex);
 
-  if (state.settings.pageMode === 'page') {
+  if (isPaginatedMode()) {
     els.readerViewport.scrollTop = 0;
     els.readerViewport.scrollLeft = 0;
     state.currentPage = 0;
@@ -698,12 +732,12 @@ function bindViewportGestures() {
   };
 
   els.readerViewport.addEventListener('dragstart', (e) => {
-    if (state.settings.pageMode === 'page') e.preventDefault();
+    if (isPaginatedMode()) e.preventDefault();
   });
 
   els.readerViewport.addEventListener('contextmenu', (e) => {
     if (
-      state.settings.pageMode === 'page' &&
+      isPaginatedMode() &&
       (paraPress || isParagraphMenuOpen() || Date.now() - lastLongPressEnd < 800)
     ) {
       e.preventDefault();
@@ -721,7 +755,7 @@ function bindViewportGestures() {
   });
 
   els.readerViewport.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('button')) return;
+    if (e.isPrimary === false || e.button !== 0 || e.target.closest('button')) return;
     markReadingActivity();
     hadSelectionOnDown = hasActiveTextSelection();
     if (isParagraphMenuOpen()) {
@@ -751,7 +785,7 @@ function bindViewportGestures() {
       paraPress = { pointerId: pressId, paraEl: targetPara, startX: pressX, startY: pressY, timer };
     }
 
-    if (state.settings.pageMode !== 'page') return;
+    if (!isPaginatedMode()) return;
 
     // 若已有文本选区，允许用户拖拽选区手柄或点击取消选区，不触发翻页拖拽
     if (hadSelectionOnDown) {
@@ -812,15 +846,15 @@ function bindViewportGestures() {
 
   window.addEventListener('pointermove', (e) => {
     if (paraPress && e.pointerId === paraPress.pointerId) {
-      if (e.buttons === 0 || Math.hypot(e.clientX - paraPress.startX, e.clientY - paraPress.startY) > 10) {
+      if ((e.pointerType === 'mouse' && e.buttons === 0) || Math.hypot(e.clientX - paraPress.startX, e.clientY - paraPress.startY) > 10) {
         clearParaPress();
       }
     }
 
     if (pointerId === null || e.pointerId !== pointerId) return;
 
-    // 通用脱手兜底检测：只要移动时所有按键/触点均已松开（buttons === 0），立即结算
-    if (e.buttons === 0) {
+    // 鼠标脱手兜底检测：仅对 mouse 判断 buttons === 0，避免部分移动端浏览器在 touch pointermove 时上报 0 导致误中断
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
       finishPointer(e);
       return;
     }
@@ -833,7 +867,7 @@ function bindViewportGestures() {
         resetDrag();
         return;
       }
-      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      if (Math.abs(dx) >= 8 && Math.abs(dx) >= Math.abs(dy) * 0.9) {
         clearParaPress();
         isHorizontalDrag = true;
         window.getSelection()?.removeAllRanges();
@@ -842,7 +876,7 @@ function bindViewportGestures() {
         } catch {
           // 忽略不支持的环境
         }
-      } else if (Math.abs(dy) > 24) {
+      } else if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx) * 1.6) {
         resetDrag();
       }
       return;
@@ -877,7 +911,12 @@ function bindViewportGestures() {
       return;
     }
 
-    if (dragDir === 'next') {
+    if (dragFlip.style === 'slide') {
+      const clamped = dragDir === 'next'
+        ? Math.max(-width, Math.min(0, dx))
+        : Math.max(0, Math.min(width, dx));
+      dragFlip.sheet.style.transform = `translate3d(${clamped}px, 0, 0)`;
+    } else if (dragDir === 'next') {
       const clamped = Math.min(0, dx);
       dragFlip.sheet.style.transform = `translate3d(${clamped}px, 0, 0)`;
     } else {
@@ -929,7 +968,7 @@ function bindViewportGestures() {
       return;
     }
 
-    if (state.settings.pageMode === 'page') {
+    if (isPaginatedMode()) {
       const rect = els.readerViewport.getBoundingClientRect();
       const ratioX = (e.clientX - rect.left) / Math.max(1, rect.width);
       if (ratioX < 0.3) {
@@ -975,7 +1014,7 @@ export function initPaginator(nextHooks = {}) {
     const ro = new ResizeObserver(() => {
       if (!state.currentBook) return;
       invalidatePrevChapterCache();
-      if (state.settings.pageMode !== 'page') {
+      if (!isPaginatedMode()) {
         updateStatusBar();
         return;
       }
@@ -989,7 +1028,7 @@ export function initPaginator(nextHooks = {}) {
   // 键盘翻页支持（桌面端预览友好）
   document.addEventListener('keydown', (e) => {
     if (state.activePanel || e.target.closest('input, textarea')) return;
-    if (state.settings.pageMode !== 'page') return;
+    if (!isPaginatedMode()) return;
     if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
       e.preventDefault();
       turnPage(1);

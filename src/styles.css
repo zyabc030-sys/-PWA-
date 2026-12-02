@@ -239,13 +239,15 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* 仿真翻页模式 */
+/* 仿真翻页 / 左右滑动模式 */
 .reader-app.mode-paginated .reader-viewport {
   overflow: hidden;
   padding: 10px var(--reader-pad-x, 22px) 24px;
   user-select: text;
   -webkit-user-select: text;
-  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 .reader-app.mode-paginated .reader-article {
@@ -322,6 +324,28 @@ body {
 
 .page-flip-sheet.is-dragging {
   transition: none;
+}
+
+.page-slide-track {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-slide-track.is-dragging {
+  transition: none;
+}
+
+.page-flip-sheet.is-slide {
+  box-shadow: none;
+  transition: none;
+}
+
+.page-flip-sheet.is-slide::after {
+  width: 1px;
+  background: var(--border-color);
+  opacity: 0.45;
 }
 
 .reader-viewport::-webkit-scrollbar {
@@ -810,7 +834,12 @@ body {
   gap: 8px;
 }
 
-.page-mode-row,
+.page-mode-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
 .regex-mode-row {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
