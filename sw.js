@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mojuan-reader-v18';
+const CACHE_NAME = 'mojuan-reader-v19';
 const ASSETS = [
   './',
   './index.html',
@@ -28,7 +28,16 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        ASSETS.map((url) =>
+          fetch(url, { cache: 'no-cache' }).then((res) => {
+            if (!res.ok) throw new Error(`Failed to precache: ${url}`);
+            return cache.put(url, res);
+          })
+        )
+      )
+    )
   );
   self.skipWaiting();
 });
@@ -44,9 +53,15 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
-  // 网络优先：保证本地预览和版本迭代时每次刷新都能拿到最新代码，离线时回退缓存
+  const reqUrl = new URL(event.request.url);
+  const isSameOrigin = reqUrl.origin === self.location.origin;
+  // 同源静态资源使用 cache: 'no-cache' 发起条件协商请求，绕过 GitHub Pages 10 分钟强缓存，离线时回退本地缓存
+  const networkFetch = isSameOrigin
+    ? fetch(event.request.url, { cache: 'no-cache' })
+    : fetch(event.request);
+
   event.respondWith(
-    fetch(event.request)
+    networkFetch
       .then((response) => {
         if (response && response.ok) {
           const clone = response.clone();

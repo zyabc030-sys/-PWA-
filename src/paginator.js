@@ -31,18 +31,20 @@ let hooks = {
 
 let activeFlip = null;
 let prevChapterCache = null;
-let prevWarmupTimer = null;
-let prevWarmupIdleId = null;
+let nextChapterCache = null;
+let warmupTimer = null;
+let warmupIdleId = null;
 
 export function invalidatePrevChapterCache() {
   prevChapterCache = null;
-  if (prevWarmupTimer) {
-    clearTimeout(prevWarmupTimer);
-    prevWarmupTimer = null;
+  nextChapterCache = null;
+  if (warmupTimer) {
+    clearTimeout(warmupTimer);
+    warmupTimer = null;
   }
-  if (prevWarmupIdleId && typeof cancelIdleCallback === 'function') {
-    cancelIdleCallback(prevWarmupIdleId);
-    prevWarmupIdleId = null;
+  if (warmupIdleId && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(warmupIdleId);
+    warmupIdleId = null;
   }
   if (els.pageOffscreenStage) {
     els.pageOffscreenStage.innerHTML = '';
@@ -112,9 +114,10 @@ function buildChapterContentFragment(book, safeIndex) {
 }
 
 /**
- * 使用离屏容器计算并缓存相邻上一章最后一页的排版快照，避免跨章向后翻页在同一帧反复拆建重排主文章节点
+ * 使用离屏容器计算相邻章节（上一章末页或下一章首页）的排版快照，
+ * 避免跨章拖拽翻页中途拆建主 readerArticle 导致移动端 TouchEvent 目标节点脱离 DOM 断流
  */
-function ensurePrevChapterSnapshot(targetChapterIndex) {
+function buildOffscreenChapterSnapshot(targetChapterIndex, align = 'last') {
   const book = state.currentBook;
   if (!book || targetChapterIndex < 0 || targetChapterIndex >= book.chapters.length) return null;
 
@@ -122,10 +125,6 @@ function ensurePrevChapterSnapshot(targetChapterIndex) {
   if (viewportWidth <= 0) return null;
 
   const key = getPaginationLayoutKey(targetChapterIndex);
-  if (prevChapterCache && prevChapterCache.key === key) {
-    return prevChapterCache;
-  }
-
   const padX = Number(state.settings.pagePaddingX) || 22;
   const pageGap = padX * 2;
   const colWidth = Math.max(200, viewportWidth - padX * 2);
@@ -146,55 +145,87 @@ function ensurePrevChapterSnapshot(targetChapterIndex) {
   const scrollWidth = offscreenArticle.scrollWidth;
   const totalPages = Math.max(1, Math.round((scrollWidth + pageGap) / pageStep));
   const lastPage = totalPages - 1;
-  offscreenArticle.style.transform = `translate3d(${-(lastPage * pageStep)}px, 0, 0)`;
+  const targetPage = align === 'first' ? 0 : lastPage;
+  offscreenArticle.style.transform = `translate3d(${-(targetPage * pageStep)}px, 0, 0)`;
 
   els.pageOffscreenStage.innerHTML = '';
 
-  prevChapterCache = {
+  return {
     key,
     chapterIndex: targetChapterIndex,
     totalPages,
     lastPage,
+    targetPage,
     pageStep,
     colWidth,
     pageGap,
     articleNode: offscreenArticle
   };
-  return prevChapterCache;
 }
 
-function schedulePrevChapterWarmup() {
+function ensurePrevChapterSnapshot(targetChapterIndex) {
+  const book = state.currentBook;
+  if (!book || targetChapterIndex < 0 || targetChapterIndex >= book.chapters.length) return null;
+  const key = getPaginationLayoutKey(targetChapterIndex);
+  if (prevChapterCache && prevChapterCache.key === key) {
+    return prevChapterCache;
+  }
+  const snap = buildOffscreenChapterSnapshot(targetChapterIndex, 'last');
+  if (snap) prevChapterCache = snap;
+  return snap;
+}
+
+function ensureNextChapterSnapshot(targetChapterIndex) {
+  const book = state.currentBook;
+  if (!book || targetChapterIndex < 0 || targetChapterIndex >= book.chapters.length) return null;
+  const key = getPaginationLayoutKey(targetChapterIndex);
+  if (nextChapterCache && nextChapterCache.key === key) {
+    return nextChapterCache;
+  }
+  const snap = buildOffscreenChapterSnapshot(targetChapterIndex, 'first');
+  if (snap) nextChapterCache = snap;
+  return snap;
+}
+
+function scheduleAdjacentChapterWarmup() {
   if (!isPaginatedMode() || !state.currentBook) return;
+  const book = state.currentBook;
   const prevIdx = state.currentChapterIndex - 1;
-  if (prevIdx < 0 || state.currentPage > 2) return;
+  const nextIdx = state.currentChapterIndex + 1;
 
-  const expectedKey = getPaginationLayoutKey(prevIdx);
-  if (prevChapterCache && prevChapterCache.key === expectedKey) return;
+  const wantPrev = prevIdx >= 0 && state.currentPage <= 2 &&
+    (!prevChapterCache || prevChapterCache.key !== getPaginationLayoutKey(prevIdx));
+  const wantNext = nextIdx < book.chapters.length && state.currentPage >= state.totalPages - 3 &&
+    (!nextChapterCache || nextChapterCache.key !== getPaginationLayoutKey(nextIdx));
 
-  if (prevWarmupTimer) clearTimeout(prevWarmupTimer);
-  if (prevWarmupIdleId && typeof cancelIdleCallback === 'function') {
-    cancelIdleCallback(prevWarmupIdleId);
-    prevWarmupIdleId = null;
+  if (!wantPrev && !wantNext) return;
+
+  if (warmupTimer) clearTimeout(warmupTimer);
+  if (warmupIdleId && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(warmupIdleId);
+    warmupIdleId = null;
   }
 
+  const originChapter = state.currentChapterIndex;
   const runWarmup = () => {
-    prevWarmupTimer = null;
-    prevWarmupIdleId = null;
+    warmupTimer = null;
+    warmupIdleId = null;
     if (
       !isPaginatedMode() ||
       !state.currentBook ||
-      state.currentChapterIndex - 1 !== prevIdx ||
+      state.currentChapterIndex !== originChapter ||
       activeFlip
     ) {
       return;
     }
-    ensurePrevChapterSnapshot(prevIdx);
+    if (wantNext) ensureNextChapterSnapshot(nextIdx);
+    if (wantPrev) ensurePrevChapterSnapshot(prevIdx);
   };
 
   if (typeof requestIdleCallback === 'function') {
-    prevWarmupIdleId = requestIdleCallback(runWarmup, { timeout: 280 });
+    warmupIdleId = requestIdleCallback(runWarmup, { timeout: 280 });
   } else {
-    prevWarmupTimer = setTimeout(runWarmup, 80);
+    warmupTimer = setTimeout(runWarmup, 80);
   }
 }
 
@@ -235,7 +266,7 @@ export function jumpToPage(targetPage, { skipPersist = false } = {}) {
   updateStatusBar();
   syncReadingPosition({ isJump: true });
   if (!skipPersist) persistReadingProgress();
-  schedulePrevChapterWarmup();
+  scheduleAdjacentChapterWarmup();
 }
 
 let flashParaTimer = null;
@@ -265,7 +296,7 @@ export function jumpToParagraph(paragraphIndex, { skipPersist = false, flash = t
     applyPageTransform(0);
     updateStatusBar();
     if (!skipPersist) persistReadingProgress();
-    schedulePrevChapterWarmup();
+    scheduleAdjacentChapterWarmup();
   } else {
     const viewportRect = els.readerViewport.getBoundingClientRect();
     const pRect = p.getBoundingClientRect();
@@ -308,9 +339,16 @@ function finishActiveFlip() {
   activeFlip = null;
 }
 
-function createFlipSheetFromArticleNode(sourceArticle, pageOverride = null, stepOverride = null, { isSlide = false } = {}) {
+function createFlipSheetFromArticleNode(
+  sourceArticle,
+  pageOverride = null,
+  stepOverride = null,
+  { isSlide = false, isUnder = false } = {}
+) {
   const sheet = document.createElement('div');
-  sheet.className = isSlide ? 'page-flip-sheet is-slide' : 'page-flip-sheet';
+  sheet.className = isSlide
+    ? 'page-flip-sheet is-slide'
+    : (isUnder ? 'page-flip-sheet is-under' : 'page-flip-sheet');
   const clone = sourceArticle.cloneNode(true);
   clone.removeAttribute('id');
   if (typeof pageOverride === 'number') {
@@ -332,8 +370,8 @@ function hasPageInDirection(delta) {
 
 /**
  * 准备一次翻页过渡（支持仿真覆盖掀页与左右平移滑动，可由点击或手指拖拽触发）
- * - direction === 'next': 覆盖层展示当前页，底层立刻切到下一页
- * - direction === 'prev': 覆盖层展示上一页（跨章时取离屏缓存快照，不拆建主视图），底层保持当前页
+ * 拖拽全程只操作 pageFlipLayer 中的克隆层与离屏快照，绝不拆建主 readerArticle，
+ * 从而保证移动端 TouchEvent 的初始 target 节点始终留在 DOM 树内不断流。
  */
 function beginCoverFlip(direction) {
   closeParagraphMenu();
@@ -344,37 +382,35 @@ function beginCoverFlip(direction) {
   const style = state.settings.pageMode === 'slide' ? 'slide' : 'cover';
   const originChapter = state.currentChapterIndex;
   const originPage = state.currentPage;
+  const width = Math.max(1, els.readerViewport.clientWidth);
 
   if (direction === 'next') {
     if (!hasPageInDirection(1)) return null;
 
-    const currentSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, { isSlide: style === 'slide' });
+    const currentSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, {
+      isSlide: style === 'slide'
+    });
 
-    // 底层同步切到下一页（章内或跨章）
+    let targetChapter = originChapter;
+    let targetPage = originPage + 1;
+    let nextSheet = null;
+    let originLastPageClone = null;
+
     if (originPage < state.totalPages - 1) {
-      state.currentPage = originPage + 1;
-      applyPageTransform(0);
-      updateStatusBar();
-      persistReadingProgress();
+      nextSheet = createFlipSheetFromArticleNode(els.readerArticle, targetPage, state.pageStep, {
+        isSlide: style === 'slide',
+        isUnder: style !== 'slide'
+      });
     } else {
-      // 顺手将当前章末页快照存入离屏缓存，若用户随即往回翻页可零开销命中
-      const cachedClone = currentSheet.firstElementChild?.cloneNode(true);
-      if (cachedClone) {
-        const padX = Number(state.settings.pagePaddingX) || 22;
-        const pageGap = padX * 2;
-        const colWidth = Math.max(200, els.readerViewport.clientWidth - padX * 2);
-        prevChapterCache = {
-          key: getPaginationLayoutKey(originChapter),
-          chapterIndex: originChapter,
-          totalPages: state.totalPages,
-          lastPage: originPage,
-          pageStep: state.pageStep,
-          colWidth,
-          pageGap,
-          articleNode: cachedClone
-        };
-      }
-      renderChapter(originChapter + 1, { page: 0, sync: true, skipStats: true });
+      targetChapter = originChapter + 1;
+      const snap = ensureNextChapterSnapshot(targetChapter);
+      if (!snap) return null;
+      targetPage = 0;
+      originLastPageClone = currentSheet.firstElementChild?.cloneNode(true) || null;
+      nextSheet = createFlipSheetFromArticleNode(snap.articleNode, null, null, {
+        isSlide: style === 'slide',
+        isUnder: style !== 'slide'
+      });
     }
 
     let motionEl = currentSheet;
@@ -383,7 +419,6 @@ function beginCoverFlip(direction) {
       const track = document.createElement('div');
       track.className = 'page-slide-track';
       currentSheet.style.transform = 'translate3d(0, 0, 0)';
-      const nextSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, { isSlide: true });
       nextSheet.style.transform = 'translate3d(100%, 0, 0)';
       track.appendChild(currentSheet);
       track.appendChild(nextSheet);
@@ -391,7 +426,9 @@ function beginCoverFlip(direction) {
       els.pageFlipLayer.appendChild(track);
       motionEl = track;
     } else {
+      nextSheet.style.transform = 'translate3d(0px, 0, 0)';
       currentSheet.style.transform = 'translate3d(0px, 0, 0)';
+      els.pageFlipLayer.appendChild(nextSheet);
       els.pageFlipLayer.appendChild(currentSheet);
     }
 
@@ -401,6 +438,9 @@ function beginCoverFlip(direction) {
       sheet: motionEl,
       originChapter,
       originPage,
+      targetChapter,
+      targetPage,
+      originLastPageClone,
       timer: null,
       onFinish: null
     };
@@ -416,25 +456,30 @@ function beginCoverFlip(direction) {
   let prevSheet = null;
 
   if (originPage > 0) {
-    // 章内向后翻页：直接基于当前文章节点克隆并偏移到上一页，免去修改底层状态再回滚
-    prevSheet = createFlipSheetFromArticleNode(els.readerArticle, targetPage, state.pageStep, { isSlide: style === 'slide' });
+    prevSheet = createFlipSheetFromArticleNode(els.readerArticle, targetPage, state.pageStep, {
+      isSlide: style === 'slide'
+    });
   } else {
-    // 跨章向后翻页：直接使用离屏缓存的上一章末页排版快照，主 readerArticle 零拆建零重排
     targetChapter = originChapter - 1;
     const snap = ensurePrevChapterSnapshot(targetChapter);
     if (!snap) return null;
     targetPage = snap.lastPage;
-    prevSheet = createFlipSheetFromArticleNode(snap.articleNode, null, null, { isSlide: style === 'slide' });
+    prevSheet = createFlipSheetFromArticleNode(snap.articleNode, null, null, {
+      isSlide: style === 'slide'
+    });
   }
 
-  const width = Math.max(1, els.readerViewport.clientWidth);
+  const currentSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, {
+    isSlide: style === 'slide',
+    isUnder: style !== 'slide'
+  });
+
   let motionEl = prevSheet;
   els.pageFlipLayer.innerHTML = '';
   if (style === 'slide') {
     const track = document.createElement('div');
     track.className = 'page-slide-track';
     prevSheet.style.transform = 'translate3d(-100%, 0, 0)';
-    const currentSheet = createFlipSheetFromArticleNode(els.readerArticle, null, null, { isSlide: true });
     currentSheet.style.transform = 'translate3d(0, 0, 0)';
     track.appendChild(prevSheet);
     track.appendChild(currentSheet);
@@ -442,7 +487,9 @@ function beginCoverFlip(direction) {
     els.pageFlipLayer.appendChild(track);
     motionEl = track;
   } else {
+    currentSheet.style.transform = 'translate3d(0px, 0, 0)';
     prevSheet.style.transform = `translate3d(${-width * 1.08}px, 0, 0)`;
+    els.pageFlipLayer.appendChild(currentSheet);
     els.pageFlipLayer.appendChild(prevSheet);
   }
 
@@ -454,6 +501,7 @@ function beginCoverFlip(direction) {
     originPage,
     targetChapter,
     targetPage,
+    originLastPageClone: null,
     timer: null,
     onFinish: null
   };
@@ -461,16 +509,16 @@ function beginCoverFlip(direction) {
   return flip;
 }
 
-function adoptCachedPrevChapter(targetChapter, fallbackTargetPage) {
+function adoptCachedChapter(targetChapter, targetPage, cacheCandidate) {
   const book = state.currentBook;
   if (!book) return;
   const expectedKey = getPaginationLayoutKey(targetChapter);
-  if (prevChapterCache && prevChapterCache.key === expectedKey) {
-    const snap = prevChapterCache;
+  if (cacheCandidate && cacheCandidate.key === expectedKey) {
+    const snap = cacheCandidate;
     state.currentChapterIndex = targetChapter;
     state.totalPages = snap.totalPages;
     state.pageStep = snap.pageStep;
-    state.currentPage = Math.max(0, Math.min(snap.lastPage, snap.totalPages - 1));
+    state.currentPage = Math.max(0, Math.min(targetPage, snap.totalPages - 1));
 
     els.hudBookTitle.textContent = book.title;
     els.btnPrevChapter.disabled = targetChapter <= 0;
@@ -478,22 +526,56 @@ function adoptCachedPrevChapter(targetChapter, fallbackTargetPage) {
     els.readerArticle.style.setProperty('--page-col-width', `${snap.colWidth}px`);
     els.readerArticle.style.setProperty('--page-col-gap', `${snap.pageGap}px`);
 
-    // 直接复用快照节点替换正文并重绑首尾按钮事件（翻页模式下按钮本身隐藏，切回滚动模式时可用）
     els.readerArticle.replaceChildren(buildChapterContentFragment(book, targetChapter));
     applyPageTransform(0);
     updateStatusBar();
     persistReadingProgress();
     syncReadingPosition({ isJump: false });
-    schedulePrevChapterWarmup();
+    scheduleAdjacentChapterWarmup();
     return;
   }
 
-  renderChapter(targetChapter, { page: fallbackTargetPage, sync: true, isJump: false });
+  renderChapter(targetChapter, { page: targetPage, sync: true, isJump: false });
+}
+
+function commitFlipTarget(flip) {
+  const { direction, originChapter, originPage, targetChapter, targetPage, originLastPageClone } = flip;
+
+  if (direction === 'next' && targetChapter !== originChapter && originLastPageClone) {
+    const padX = Number(state.settings.pagePaddingX) || 22;
+    const pageGap = padX * 2;
+    const colWidth = Math.max(200, els.readerViewport.clientWidth - padX * 2);
+    prevChapterCache = {
+      key: getPaginationLayoutKey(originChapter),
+      chapterIndex: originChapter,
+      totalPages: state.totalPages,
+      lastPage: originPage,
+      targetPage: originPage,
+      pageStep: state.pageStep,
+      colWidth,
+      pageGap,
+      articleNode: originLastPageClone
+    };
+  }
+
+  markReadingActivity();
+
+  if (targetChapter !== originChapter) {
+    const cacheCandidate = direction === 'next' ? nextChapterCache : prevChapterCache;
+    adoptCachedChapter(targetChapter, targetPage, cacheCandidate);
+  } else {
+    state.currentPage = targetPage;
+    applyPageTransform(0);
+    updateStatusBar();
+    persistReadingProgress();
+    syncReadingPosition({ isJump: false });
+    scheduleAdjacentChapterWarmup();
+  }
 }
 
 function settleCoverFlip(flip, commit) {
   if (!flip) return;
-  const { style, sheet, direction, originChapter, originPage, targetChapter, targetPage } = flip;
+  const { style, sheet, direction } = flip;
   const width = Math.max(1, els.readerViewport.clientWidth);
   const isSlide = style === 'slide';
 
@@ -502,45 +584,21 @@ function settleCoverFlip(flip, commit) {
   void sheet.offsetWidth;
 
   if (direction === 'next') {
-    if (commit) {
-      sheet.style.transform = `translate3d(${isSlide ? -width : -width * 1.08}px, 0, 0)`;
-      markReadingActivity();
-      syncReadingPosition({ isJump: false });
-      flip.onFinish = null;
-    } else {
-      sheet.style.transform = 'translate3d(0px, 0, 0)';
-      flip.onFinish = () => {
-        if (state.currentChapterIndex !== originChapter) {
-          renderChapter(originChapter, { page: originPage, sync: true, skipStats: true });
-        } else {
-          state.currentPage = originPage;
-          applyPageTransform(0);
-          updateStatusBar();
-          persistReadingProgress();
-        }
-      };
-    }
+    sheet.style.transform = commit
+      ? `translate3d(${isSlide ? -width : -width * 1.08}px, 0, 0)`
+      : 'translate3d(0px, 0, 0)';
   } else {
-    if (commit) {
-      sheet.style.transform = isSlide ? `translate3d(${width}px, 0, 0)` : 'translate3d(0px, 0, 0)';
-      markReadingActivity();
-      flip.onFinish = () => {
-        if (targetChapter !== originChapter) {
-          adoptCachedPrevChapter(targetChapter, targetPage);
-        } else {
-          state.currentPage = targetPage;
-          applyPageTransform(0);
-          updateStatusBar();
-          persistReadingProgress();
-          syncReadingPosition({ isJump: false });
-          schedulePrevChapterWarmup();
-        }
-      };
-    } else {
-      sheet.style.transform = isSlide ? 'translate3d(0px, 0, 0)' : `translate3d(${-width * 1.08}px, 0, 0)`;
-      flip.onFinish = null;
-    }
+    sheet.style.transform = commit
+      ? (isSlide ? `translate3d(${width}px, 0, 0)` : 'translate3d(0px, 0, 0)')
+      : (isSlide ? 'translate3d(0px, 0, 0)' : `translate3d(${-width * 1.08}px, 0, 0)`);
   }
+
+  // 松手或点击提交时，pageFlipLayer 已全屏不透明覆盖视口，此时立即在底层同步目标章节/页码，
+  // 即使动画中途用户再次快速连滑，新一次 touchstart 命中的也已是最新章节节点
+  if (commit) {
+    commitFlipTarget(flip);
+  }
+  flip.onFinish = null;
 
   flip.timer = setTimeout(() => {
     if (activeFlip === flip) {
@@ -582,7 +640,7 @@ export function recalcPagination(targetRatio = null, targetPage = null, skipPers
   applyPageTransform(0);
   updateStatusBar();
   if (!skipPersist) persistReadingProgress();
-  schedulePrevChapterWarmup();
+  scheduleAdjacentChapterWarmup();
 }
 
 export function turnPage(delta) {
@@ -689,6 +747,10 @@ export function renderChapter(chapterIndex, opts = {}) {
 
 function bindViewportGestures() {
   let pointerId = null;
+  let activeTouchId = null;
+  let activeTouchTarget = null;
+  let didPreventTouchMove = false;
+  let maxTouchMoveDist = 0;
   let startX = 0;
   let startY = 0;
   let deltaX = 0;
@@ -698,9 +760,14 @@ function bindViewportGestures() {
   let dragDir = null;
   let lastDragEnd = 0;
   let lastLongPressEnd = 0;
+  let lastSyntheticTapTime = 0;
   let hadSelectionOnDown = false;
   let menuWasOpenOnDown = false;
   let paraPress = null; // { pointerId, paraEl, startX, startY, timer }
+
+  let lastHandledTouchMoveEvent = null;
+  let lastHandledTouchEndEvent = null;
+  let lastHandledTouchCancelEvent = null;
 
   const hasActiveTextSelection = () => {
     const sel = window.getSelection();
@@ -714,6 +781,14 @@ function bindViewportGestures() {
     paraPress = null;
   };
 
+  function detachTouchTargetListeners() {
+    if (!activeTouchTarget) return;
+    activeTouchTarget.removeEventListener('touchmove', onTouchMove);
+    activeTouchTarget.removeEventListener('touchend', onTouchEnd);
+    activeTouchTarget.removeEventListener('touchcancel', onTouchCancel);
+    activeTouchTarget = null;
+  }
+
   const resetDrag = () => {
     if (pointerId !== null && typeof pointerId === 'number') {
       try {
@@ -726,10 +801,16 @@ function bindViewportGestures() {
     }
     els.readerViewport.classList.remove('is-touch-dragging');
     pointerId = null;
+    activeTouchId = null;
+    didPreventTouchMove = false;
+    maxTouchMoveDist = 0;
     isHorizontalDrag = false;
     deltaX = 0;
     dragDir = null;
     dragFlip = null;
+    if (!paraPress) {
+      detachTouchTargetListeners();
+    }
   };
 
   els.readerViewport.addEventListener('dragstart', (e) => {
@@ -745,9 +826,14 @@ function bindViewportGestures() {
     }
   });
 
-  // 一旦用户通过划词产生了文本选区，立即让出翻页手势与段落长按追踪
+  // 桌面端鼠标划词产生选区时让出翻页手势；触屏翻页模式下忽略意外选区抢断
   document.addEventListener('selectionchange', () => {
     if (hasActiveTextSelection()) {
+      const isTouchSession = typeof pointerId === 'string' && pointerId.startsWith('touch:');
+      if (isTouchSession && isPaginatedMode()) {
+        window.getSelection()?.removeAllRanges();
+        return;
+      }
       clearParaPress();
       if (pointerId !== null && !isHorizontalDrag) {
         resetDrag();
@@ -758,6 +844,13 @@ function bindViewportGestures() {
   const beginGesture = (id, clientX, clientY, target, { isTouch = false } = {}) => {
     markReadingActivity();
     hadSelectionOnDown = hasActiveTextSelection();
+
+    // 移动端触屏翻页模式下若有残留选区，自动清理以免阻塞滑动翻页
+    if (isTouch && isPaginatedMode() && hadSelectionOnDown) {
+      window.getSelection()?.removeAllRanges();
+      hadSelectionOnDown = false;
+    }
+
     if (isParagraphMenuOpen()) {
       menuWasOpenOnDown = true;
       closeParagraphMenu();
@@ -773,7 +866,7 @@ function bindViewportGestures() {
       const timer = setTimeout(() => {
         if (!paraPress || paraPress.pointerId !== id) return;
         paraPress = null;
-        if (isHorizontalDrag || state.activePanel || hasActiveTextSelection()) return;
+        if (isHorizontalDrag || state.activePanel || (!isTouch && hasActiveTextSelection())) return;
         resetDrag();
         window.getSelection()?.removeAllRanges();
         lastLongPressEnd = Date.now();
@@ -784,7 +877,7 @@ function bindViewportGestures() {
 
     if (!isPaginatedMode()) return;
 
-    // 若已有文本选区，允许用户拖拽选区手柄或点击取消选区，不触发翻页拖拽
+    // 桌面端若已有文本选区，允许拖拽选区手柄或点击取消选区，不触发翻页拖拽
     if (hadSelectionOnDown) {
       if (pointerId !== null) resetDrag();
       return;
@@ -799,6 +892,8 @@ function bindViewportGestures() {
     if (pointerId !== null) finishGesture(pointerId);
 
     pointerId = id;
+    didPreventTouchMove = false;
+    maxTouchMoveDist = 0;
     startX = clientX;
     startY = clientY;
     deltaX = 0;
@@ -808,11 +903,14 @@ function bindViewportGestures() {
     startTime = Date.now();
   };
 
-  const finishGesture = (id = null) => {
+  const finishGesture = (id = null, { cancelled = false } = {}) => {
     if (id === null || paraPress?.pointerId === id) {
       clearParaPress();
     }
-    if (pointerId === null) return;
+    if (pointerId === null) {
+      if (!paraPress) detachTouchTargetListeners();
+      return;
+    }
     if (id !== null && id !== pointerId) return;
 
     const wasDrag = isHorizontalDrag;
@@ -827,13 +925,21 @@ function bindViewportGestures() {
 
     if (!currentFlip) {
       applyPageTransform(0);
-      if (finalDx > 36) showToast('已是全书第一页');
-      if (finalDx < -36) showToast('已是全书最后一页');
+      if (!cancelled) {
+        const isQuickEdgeSwipe = Math.abs(finalDx) > 16 && elapsed < 260;
+        if (finalDx > 36 || (finalDx > 16 && isQuickEdgeSwipe)) showToast('已是全书第一页');
+        if (finalDx < -36 || (finalDx < -16 && isQuickEdgeSwipe)) showToast('已是全书最后一页');
+      }
+      return;
+    }
+
+    if (cancelled) {
+      settleCoverFlip(currentFlip, false);
       return;
     }
 
     const threshold = Math.min(85, els.readerViewport.clientWidth * 0.16);
-    const isQuickSwipe = Math.abs(finalDx) > 28 && elapsed < 260;
+    const isQuickSwipe = Math.abs(finalDx) > 24 && elapsed < 280;
     const shouldCommit = currentDir === 'next'
       ? finalDx < -threshold || (finalDx < -12 && isQuickSwipe)
       : finalDx > threshold || (finalDx > 12 && isQuickSwipe);
@@ -854,11 +960,11 @@ function bindViewportGestures() {
     const dy = clientY - startY;
 
     if (!isHorizontalDrag) {
-      if (hasActiveTextSelection()) {
+      if (!isTouch && hasActiveTextSelection()) {
         resetDrag();
         return;
       }
-      if (Math.abs(dx) >= 8 && Math.abs(dx) >= Math.abs(dy) * 0.85) {
+      if (Math.abs(dx) >= 6 && Math.abs(dx) >= Math.abs(dy) * 0.75) {
         clearParaPress();
         isHorizontalDrag = true;
         els.readerViewport.classList.add('is-touch-dragging');
@@ -873,10 +979,13 @@ function bindViewportGestures() {
             // 忽略不支持的环境
           }
         }
-      } else if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx) * 1.6) {
-        resetDrag();
+        // 不在此处提前 return：同一帧立即创建翻页层并同步位移，保证单帧快速轻扫（Flick）也能顺畅翻页
+      } else {
+        if (Math.abs(dy) > 48 && Math.abs(dy) > Math.abs(dx) * 2) {
+          resetDrag();
+        }
+        return;
       }
-      return;
     }
 
     if (touchEvent?.cancelable) {
@@ -895,7 +1004,6 @@ function bindViewportGestures() {
 
     if (dragDir !== wantedDir) {
       if (dragFlip) {
-        settleCoverFlip(dragFlip, false);
         finishActiveFlip();
       }
       dragDir = wantedDir;
@@ -918,7 +1026,7 @@ function bindViewportGestures() {
         : Math.max(0, Math.min(width, dx));
       dragFlip.sheet.style.transform = `translate3d(${clamped}px, 0, 0)`;
     } else if (dragDir === 'next') {
-      const clamped = Math.min(0, dx);
+      const clamped = Math.max(-width, Math.min(0, dx));
       dragFlip.sheet.style.transform = `translate3d(${clamped}px, 0, 0)`;
     } else {
       const clamped = Math.max(0, Math.min(width, dx));
@@ -926,79 +1034,8 @@ function bindViewportGestures() {
     }
   };
 
-  // 移动端原生 Touch 事件处理（避免部分手机浏览器/PWA 对 PointerEvent 拦截或提前 cancel）
-  els.readerViewport.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1 || e.target.closest('button')) return;
-    const t = e.touches[0];
-    beginGesture(`touch:${t.identifier}`, t.clientX, t.clientY, e.target, { isTouch: true });
-  }, { passive: true });
-
-  window.addEventListener('touchmove', (e) => {
-    if (pointerId === null && !paraPress) return;
-    const activeId = typeof pointerId === 'string' && pointerId.startsWith('touch:')
-      ? Number(pointerId.slice(6))
-      : (typeof paraPress?.pointerId === 'string' && paraPress.pointerId.startsWith('touch:')
-        ? Number(paraPress.pointerId.slice(6))
-        : null);
-    if (activeId === null) return;
-    const touch = Array.from(e.touches).find((t) => t.identifier === activeId);
-    if (!touch) return;
-    moveGesture(`touch:${touch.identifier}`, touch.clientX, touch.clientY, { isTouch: true, touchEvent: e });
-  }, { passive: false });
-
-  window.addEventListener('touchend', (e) => {
-    for (const t of Array.from(e.changedTouches)) {
-      finishGesture(`touch:${t.identifier}`);
-    }
-    if (e.touches.length === 0 && typeof pointerId === 'string' && pointerId.startsWith('touch:')) {
-      finishGesture(pointerId);
-    }
-  }, { passive: true });
-
-  window.addEventListener('touchcancel', (e) => {
-    for (const t of Array.from(e.changedTouches)) {
-      finishGesture(`touch:${t.identifier}`);
-    }
-  }, { passive: true });
-
-  // 桌面端鼠标 / 手写笔 Pointer 事件处理（touch 交由上方原生 TouchEvent 处理，避免重复触发）
-  els.readerViewport.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'touch') return;
-    if (e.isPrimary === false || e.button !== 0 || e.target.closest('button')) return;
-    beginGesture(e.pointerId, e.clientX, e.clientY, e.target, { isTouch: false });
-  });
-
-  window.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'touch') return;
-    if (paraPress && e.pointerId === paraPress.pointerId && e.pointerType === 'mouse' && e.buttons === 0) {
-      clearParaPress();
-    }
-    if (pointerId === e.pointerId && e.pointerType === 'mouse' && e.buttons === 0) {
-      finishGesture(e.pointerId);
-      return;
-    }
-    moveGesture(e.pointerId, e.clientX, e.clientY, { isTouch: false });
-  });
-
-  window.addEventListener('pointerup', (e) => {
-    if (e.pointerType === 'touch') return;
-    finishGesture(e.pointerId);
-  });
-  window.addEventListener('pointercancel', (e) => {
-    if (e.pointerType === 'touch') return;
-    finishGesture(e.pointerId);
-  });
-  window.addEventListener('mouseup', () => {
-    if (typeof pointerId === 'number') finishGesture(pointerId);
-  });
-  els.readerViewport.addEventListener('lostpointercapture', (e) => {
-    if (e.pointerType !== 'touch') finishGesture(e.pointerId);
-  });
-  window.addEventListener('blur', () => finishGesture());
-
-  // 点击交互：翻页模式下左/中/右分栏，滚动模式下直接切换 HUD
-  els.readerViewport.addEventListener('click', (e) => {
-    if (e.target.closest('button')) return;
+  const handleViewportTap = (clientX, target) => {
+    if (target?.closest?.('button')) return;
     if (Date.now() - lastDragEnd < 120) return;
     if (Date.now() - lastLongPressEnd < 400) return;
 
@@ -1029,7 +1066,7 @@ function bindViewportGestures() {
 
     if (isPaginatedMode()) {
       const rect = els.readerViewport.getBoundingClientRect();
-      const ratioX = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const ratioX = (clientX - rect.left) / Math.max(1, rect.width);
       if (ratioX < 0.3) {
         turnPage(-1);
         return;
@@ -1041,6 +1078,169 @@ function bindViewportGestures() {
     }
 
     hooks.onSetHudVisible(true);
+  };
+
+  function findActiveTouch(touchList) {
+    if (activeTouchId === null) return null;
+    for (let i = 0; i < touchList.length; i += 1) {
+      if (touchList[i].identifier === activeTouchId) {
+        return touchList[i];
+      }
+    }
+    return null;
+  }
+
+  function onTouchMove(e) {
+    if (e === lastHandledTouchMoveEvent) return;
+    lastHandledTouchMoveEvent = e;
+
+    if (pointerId === null && !paraPress) {
+      detachTouchTargetListeners();
+      return;
+    }
+    const touch = findActiveTouch(e.touches);
+    if (!touch) return;
+
+    // 翻页模式下视口无原生滚动，从首帧 touchmove 即调用 preventDefault，
+    // 防止国内手机浏览器（夸克/UC/微信/系统浏览器等）将横向滑动劫持为网页前进/后退
+    if (pointerId !== null && isPaginatedMode()) {
+      maxTouchMoveDist = Math.max(
+        maxTouchMoveDist,
+        Math.hypot(touch.clientX - startX, touch.clientY - startY)
+      );
+      if (e.cancelable) {
+        e.preventDefault();
+        didPreventTouchMove = true;
+      }
+    }
+
+    moveGesture(`touch:${touch.identifier}`, touch.clientX, touch.clientY, {
+      isTouch: true,
+      touchEvent: e
+    });
+  }
+
+  function onTouchEnd(e) {
+    if (e === lastHandledTouchEndEvent) return;
+    lastHandledTouchEndEvent = e;
+
+    for (let i = 0; i < e.changedTouches.length; i += 1) {
+      const t = e.changedTouches[i];
+      const touchKey = `touch:${t.identifier}`;
+
+      if (pointerId === touchKey) {
+        const endDx = t.clientX - startX;
+        const endDy = t.clientY - startY;
+        const totalDist = Math.max(maxTouchMoveDist, Math.hypot(endDx, endDy));
+        const elapsed = Date.now() - startTime;
+        const wasPrevented = didPreventTouchMove;
+
+        // 兜底极快轻扫：若触屏采样在 touchend 才跨过阈值，补算最终触点位移再结算
+        if (isHorizontalDrag || (Math.abs(endDx) >= 12 && Math.abs(endDx) >= Math.abs(endDy) * 0.75)) {
+          moveGesture(touchKey, t.clientX, t.clientY, { isTouch: true });
+        }
+
+        const endedAsDrag = isHorizontalDrag;
+        finishGesture(touchKey);
+
+        // 若首帧 touchmove 调用了 preventDefault 但实际只是手指微抖轻点（< 8px），
+        // 主动补偿轻点响应并去重，兼容部分拦截合成 click 的移动端 WebView
+        if (
+          wasPrevented &&
+          !endedAsDrag &&
+          totalDist < 8 &&
+          elapsed < 350 &&
+          Date.now() - lastLongPressEnd >= 400
+        ) {
+          lastSyntheticTapTime = Date.now();
+          handleViewportTap(t.clientX, t.target);
+        }
+      } else {
+        finishGesture(touchKey);
+      }
+    }
+
+    if (e.touches.length === 0 && typeof pointerId === 'string' && pointerId.startsWith('touch:')) {
+      finishGesture(pointerId);
+    }
+  }
+
+  function onTouchCancel(e) {
+    if (e === lastHandledTouchCancelEvent) return;
+    lastHandledTouchCancelEvent = e;
+
+    for (let i = 0; i < e.changedTouches.length; i += 1) {
+      const t = e.changedTouches[i];
+      finishGesture(`touch:${t.identifier}`, { cancelled: true });
+    }
+    if (typeof pointerId === 'string' && pointerId.startsWith('touch:')) {
+      finishGesture(pointerId, { cancelled: true });
+    }
+  }
+
+  // 移动端原生 Touch 事件处理：同时挂载在初始 target 与 window 上并按事件实例去重，确保任何情况下不断流
+  els.readerViewport.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || e.target.closest('button')) return;
+    const t = e.touches[0];
+    if (pointerId !== null) {
+      finishGesture(pointerId, { cancelled: true });
+    }
+    detachTouchTargetListeners();
+    beginGesture(`touch:${t.identifier}`, t.clientX, t.clientY, e.target, { isTouch: true });
+    if (pointerId !== null || paraPress !== null) {
+      activeTouchId = t.identifier;
+      if (e.target && typeof e.target.addEventListener === 'function') {
+        activeTouchTarget = e.target;
+        activeTouchTarget.addEventListener('touchmove', onTouchMove, { passive: false });
+        activeTouchTarget.addEventListener('touchend', onTouchEnd, { passive: true });
+        activeTouchTarget.addEventListener('touchcancel', onTouchCancel, { passive: true });
+      }
+    }
+  }, { passive: true });
+
+  window.addEventListener('touchmove', onTouchMove, { passive: false });
+  window.addEventListener('touchend', onTouchEnd, { passive: true });
+  window.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+  // 桌面端鼠标 / 手写笔 Pointer 事件处理（touch 交由上方原生 TouchEvent 处理，避免重复触发）
+  els.readerViewport.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') return;
+    if (e.isPrimary === false || e.button !== 0 || e.target.closest('button')) return;
+    beginGesture(e.pointerId, e.clientX, e.clientY, e.target, { isTouch: false });
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return;
+    if (paraPress && e.pointerId === paraPress.pointerId && e.pointerType === 'mouse' && e.buttons === 0) {
+      clearParaPress();
+    }
+    if (pointerId === e.pointerId && e.pointerType === 'mouse' && e.buttons === 0) {
+      finishGesture(e.pointerId);
+      return;
+    }
+    moveGesture(e.pointerId, e.clientX, e.clientY, { isTouch: false });
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch') return;
+    finishGesture(e.pointerId);
+  });
+  window.addEventListener('pointercancel', (e) => {
+    if (e.pointerType === 'touch') return;
+    finishGesture(e.pointerId, { cancelled: true });
+  });
+  window.addEventListener('mouseup', () => {
+    if (typeof pointerId === 'number') finishGesture(pointerId);
+  });
+  els.readerViewport.addEventListener('lostpointercapture', (e) => {
+    if (e.pointerType !== 'touch') finishGesture(e.pointerId);
+  });
+  window.addEventListener('blur', () => finishGesture());
+
+  // 点击交互：翻页模式下左/中/右分栏，滚动模式下直接切换 HUD
+  els.readerViewport.addEventListener('click', (e) => {
+    if (Date.now() - lastSyntheticTapTime < 450) return;
+    handleViewportTap(e.clientX, e.target);
   });
 }
 
