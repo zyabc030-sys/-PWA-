@@ -5,7 +5,7 @@
 
 const CHAPTER_PATTERNS = [
   // 中文标准章节：第一章 / 第12回 / 第零三节 / 第一卷 ...
-  /^\s*第[零一二三四五六七八九十百千万两0-9]+[章回节卷集部篇](?:[\s:：·—\-、].{0,45})?$/,
+  /^[\s\u3000]*第[\s\u3000]*[〇零一二三四五六七八九十百千万两廿卅壹贰叁肆伍陆柒捌玖拾佰仟0-9０-９]+[\s\u3000]*[章回节節卷集部篇话話幕][\s\u3000]*(?:[:：·—\-、.．,，]?[^。！？!?\n]{0,45})$/,
   // 中文特殊章节：序言、楔子、引子、番外、尾声、后记等
   /^\s*(?:序言|序章|序幕|楔子|引子|前言|前记|后记|尾声|大结局|终章|番外[^\n]{0,25})(?:[\s:：·—\-].{0,40})?$/,
   // 英文标准章节：Chapter 1 / CHAPTER IV / Part 2 / Prologue
@@ -14,8 +14,8 @@ const CHAPTER_PATTERNS = [
 ];
 
 const FALLBACK_CHUNK_SIZE = 4000;
-const MAX_SINGLE_CHAPTER_CHARS = 35000;
-const OVERSIZED_CHAPTER_CHUNK_SIZE = 8000;
+const MAX_SINGLE_CHAPTER_CHARS = 12000;
+const OVERSIZED_CHAPTER_CHUNK_SIZE = 6000;
 
 export const REGEX_PRESETS = [
   { label: '数字序号 (1. 标题)', pattern: '^\\s*\\d+[\\.、]\\s*.{1,40}$' },
