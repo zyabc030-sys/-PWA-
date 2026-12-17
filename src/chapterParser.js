@@ -14,6 +14,8 @@ const CHAPTER_PATTERNS = [
 ];
 
 const FALLBACK_CHUNK_SIZE = 4000;
+const MAX_SINGLE_CHAPTER_CHARS = 35000;
+const OVERSIZED_CHAPTER_CHUNK_SIZE = 8000;
 
 export const REGEX_PRESETS = [
   { label: '数字序号 (1. 标题)', pattern: '^\\s*\\d+[\\.、]\\s*.{1,40}$' },
@@ -239,9 +241,45 @@ export function parseNovelText(rawText, bookTitle = '未命名小说', options =
 
   return {
     title: bookTitle,
-    chapters,
+    chapters: splitOversizedChapters(chapters),
     autoDetected: true
   };
+}
+
+/**
+ * 防止误匹配或极长无标题段落导致单章数十万字，在手机端渲染/CSS 多栏分页时卡死主线程
+ */
+function splitOversizedChapters(chapters) {
+  let hasOversized = false;
+  for (let i = 0; i < chapters.length; i += 1) {
+    if ((chapters[i]?.content?.length || 0) > MAX_SINGLE_CHAPTER_CHARS) {
+      hasOversized = true;
+      break;
+    }
+  }
+  if (!hasOversized) return chapters;
+
+  const result = [];
+  for (let i = 0; i < chapters.length; i += 1) {
+    const ch = chapters[i];
+    if (!ch || (ch.content?.length || 0) <= MAX_SINGLE_CHAPTER_CHARS) {
+      result.push({ ...ch, id: result.length });
+      continue;
+    }
+    const parts = splitByLength(ch.content, OVERSIZED_CHAPTER_CHUNK_SIZE);
+    const totalParts = parts.length;
+    for (let j = 0; j < totalParts; j += 1) {
+      const part = parts[j];
+      result.push({
+        id: result.length,
+        title: totalParts > 1 ? `${ch.title}（${j + 1}/${totalParts}）` : ch.title,
+        content: part.content,
+        wordCount: part.wordCount,
+        syntheticTitle: j > 0 ? true : Boolean(ch.syntheticTitle)
+      });
+    }
+  }
+  return result;
 }
 
 /**
@@ -320,6 +358,36 @@ export function previewNovelChapters(rawText, options = {}) {
 }
 
 /**
+ * 将超长单段（例如无换行 TXT）按句末标点或定长切片，避免单个 <p> 过大卡死渲染
+ */
+function sliceLongParagraph(paragraph, maxLen) {
+  if (paragraph.length <= maxLen) return [paragraph];
+  const pieces = [];
+  let cursor = 0;
+  while (cursor < paragraph.length) {
+    let end = Math.min(paragraph.length, cursor + maxLen);
+    if (end < paragraph.length) {
+      const searchStart = Math.max(cursor + Math.floor(maxLen * 0.6), cursor + 1);
+      let breakPos = -1;
+      for (let i = end; i >= searchStart; i -= 1) {
+        const ch = paragraph[i];
+        if (ch === '。' || ch === '！' || ch === '？' || ch === '.' || ch === '!' || ch === '?' || ch === '”') {
+          breakPos = i + 1;
+          break;
+        }
+      }
+      if (breakPos > cursor) {
+        end = breakPos;
+      }
+    }
+    const piece = paragraph.slice(cursor, end).trim();
+    if (piece) pieces.push(piece);
+    cursor = end;
+  }
+  return pieces;
+}
+
+/**
  * 当文本无明显章节标记时，按段落边界分段
  * @param {string} text
  * @param {number} chunkSize
@@ -329,27 +397,10 @@ function splitByLength(text, chunkSize) {
   const result = [];
   let buffer = [];
   let len = 0;
+  const maxParaLen = Math.max(1200, Math.floor(chunkSize * 1.2));
 
-  for (const p of paragraphs) {
-    const trimmed = p.trim();
-    if (!trimmed) continue;
-    buffer.push(trimmed);
-    len += trimmed.length;
-    if (len >= chunkSize) {
-      const content = buffer.join('\n\n');
-      result.push({
-        id: result.length,
-        title: `第 ${result.length + 1} 节`,
-        content,
-        wordCount: content.replace(/\s+/g, '').length,
-        syntheticTitle: true
-      });
-      buffer = [];
-      len = 0;
-    }
-  }
-
-  if (buffer.length > 0) {
+  const flush = () => {
+    if (buffer.length === 0) return;
     const content = buffer.join('\n\n');
     result.push({
       id: result.length,
@@ -358,8 +409,24 @@ function splitByLength(text, chunkSize) {
       wordCount: content.replace(/\s+/g, '').length,
       syntheticTitle: true
     });
+    buffer = [];
+    len = 0;
+  };
+
+  for (const p of paragraphs) {
+    const trimmed = p.trim();
+    if (!trimmed) continue;
+    const pieces = trimmed.length > maxParaLen ? sliceLongParagraph(trimmed, maxParaLen) : [trimmed];
+    for (const piece of pieces) {
+      buffer.push(piece);
+      len += piece.length;
+      if (len >= chunkSize) {
+        flush();
+      }
+    }
   }
 
+  flush();
   return result;
 }
 

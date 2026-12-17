@@ -157,11 +157,93 @@ function buildBookMetaRecord(book, chaptersInput = null, updatedAt = Date.now())
 }
 
 let dbPromise = null;
+const IDB_OPEN_TIMEOUT_MS = 8000;
+const IDB_TX_TIMEOUT_MS = 15000;
+
+function formatIdbError(err, fallbackMsg = '本地数据库操作失败') {
+  if (!err) return new Error(fallbackMsg);
+  if (err.name === 'QuotaExceededError' || /quota/i.test(err.message || '')) {
+    const quotaErr = new Error('手机浏览器存储空间不足，请先在书架删除部分旧书后重试');
+    quotaErr.code = 'QUOTA_EXCEEDED';
+    return quotaErr;
+  }
+  return err instanceof Error ? err : new Error(err.message || fallbackMsg);
+}
+
+function attachTxLifecycle(tx, resolve, reject, { onCompleteResult = undefined, timeoutMs = IDB_TX_TIMEOUT_MS } = {}) {
+  let settled = false;
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          tx.abort();
+        } catch {
+          // 忽略已结束的事务
+        }
+        const timeoutErr = new Error('本地数据库响应超时，请稍后重试');
+        timeoutErr.code = 'IDB_TIMEOUT';
+        reject(timeoutErr);
+      }, timeoutMs)
+    : null;
+
+  const done = (fn, val) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    fn(val);
+  };
+
+  tx.oncomplete = () => done(resolve, typeof onCompleteResult === 'function' ? onCompleteResult() : onCompleteResult);
+  tx.onerror = () => done(reject, formatIdbError(tx.error));
+  tx.onabort = () => done(reject, formatIdbError(tx.error, '本地数据库写入被中断（可能存储空间不足）'));
+
+  return { done };
+}
 
 function openDB() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    if (typeof indexedDB === 'undefined') {
+      dbPromise = null;
+      reject(new Error('当前浏览器不支持 IndexedDB 本地存储'));
+      return;
+    }
+
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      dbPromise = null;
+      const err = new Error('打开本地数据库超时');
+      err.code = 'IDB_OPEN_TIMEOUT';
+      reject(err);
+    }, IDB_OPEN_TIMEOUT_MS);
+
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(val);
+    };
+
+    let req;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      dbPromise = null;
+      finish(reject, formatIdbError(err, '无法打开本地数据库'));
+      return;
+    }
+
+    req.onblocked = () => {
+      // 旧标签页或挂起事务占用数据库锁时，避免无限静默等待
+      dbPromise = null;
+      const blockedErr = new Error('本地数据库被其他页面占用，请关闭重复打开的标签页后重试');
+      blockedErr.code = 'IDB_BLOCKED';
+      finish(reject, blockedErr);
+    };
+
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
       const tx = e.target.transaction;
@@ -220,15 +302,26 @@ function openDB() {
     };
     req.onsuccess = () => {
       const db = req.result;
+      if (settled) {
+        try {
+          db.close();
+        } catch {
+          // 忽略关闭异常
+        }
+        return;
+      }
       db.onversionchange = () => {
         db.close();
         dbPromise = null;
       };
-      resolve(db);
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      finish(resolve, db);
     };
     req.onerror = () => {
       dbPromise = null;
-      reject(req.error);
+      finish(reject, formatIdbError(req.error, '打开本地数据库失败'));
     };
   });
   return dbPromise;
@@ -243,12 +336,12 @@ export async function getAllBooks() {
     const tx = db.transaction(STORE_BOOK_META, 'readonly');
     const store = tx.objectStore(STORE_BOOK_META);
     const req = store.getAll();
+    let result = [];
     req.onsuccess = () => {
-      const books = req.result || [];
-      books.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      resolve(books);
+      result = req.result || [];
+      result.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     };
-    req.onerror = () => reject(req.error);
+    attachTxLifecycle(tx, resolve, reject, { onCompleteResult: () => result });
   });
 }
 
@@ -261,8 +354,11 @@ export async function getBookMeta(id) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_BOOK_META, 'readonly');
     const req = tx.objectStore(STORE_BOOK_META).get(id);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error);
+    let result = null;
+    req.onsuccess = () => {
+      result = req.result || null;
+    };
+    attachTxLifecycle(tx, resolve, reject, { onCompleteResult: () => result });
   });
 }
 
@@ -285,30 +381,31 @@ export async function getBook(id) {
     contentReq.onsuccess = () => {
       contents = contentReq.result || null;
     };
-    tx.oncomplete = () => {
-      if (!meta) {
-        resolve(null);
-        return;
+
+    attachTxLifecycle(tx, resolve, reject, {
+      onCompleteResult: () => {
+        if (!meta) return null;
+        const chapters = Array.isArray(contents?.chapters) ? contents.chapters : [];
+        return {
+          ...meta,
+          chapterCount: chapters.length || meta.chapterCount || 0,
+          chapters
+        };
       }
-      const chapters = Array.isArray(contents?.chapters) ? contents.chapters : [];
-      resolve({
-        ...meta,
-        chapterCount: chapters.length || meta.chapterCount || 0,
-        chapters
-      });
-    };
-    tx.onerror = () => reject(tx.error);
+    });
   });
 }
 
 /**
  * 保存完整书籍（同时写入 book_meta 与 book_contents，不冗余存储 rawText）
  */
-export async function saveBook(book) {
+export async function saveBook(book, { preNormalized = false } = {}) {
   if (!book || !book.id) return;
   const db = await openDB();
   const now = Date.now();
-  const chapters = normalizeChapters(book.chapters);
+  const chapters = preNormalized && Array.isArray(book.chapters)
+    ? book.chapters
+    : normalizeChapters(book.chapters);
   const toc = buildTocFromChapters(chapters);
   const meta = buildBookMetaRecord({ ...book, toc, chapterCount: chapters.length }, chapters, now);
 
@@ -332,8 +429,7 @@ export async function saveBook(book) {
       chapters,
       updatedAt: now
     });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    attachTxLifecycle(tx, resolve, reject, { timeoutMs: 30000 });
   });
 }
 
@@ -355,8 +451,7 @@ export async function saveBookMeta(book) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_BOOK_META, 'readwrite');
     tx.objectStore(STORE_BOOK_META).put(meta);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    attachTxLifecycle(tx, resolve, reject);
   });
 }
 
@@ -382,8 +477,7 @@ export async function deleteBook(id) {
       };
     }
 
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    attachTxLifecycle(tx, resolve, reject);
   });
 }
 

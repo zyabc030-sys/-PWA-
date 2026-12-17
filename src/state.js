@@ -27,7 +27,7 @@ export const TOC_OVERSCAN = 12;
 export const REGEX_DEBOUNCE_MS = 250;
 export const FULL_SEARCH_DEBOUNCE_MS = 240;
 export const WORKER_REGEX_TIMEOUT_MS = 1500;
-export const WORKER_IMPORT_TIMEOUT_MS = 8000;
+export const WORKER_IMPORT_TIMEOUT_MS = 25000;
 export const WORKER_SEARCH_TIMEOUT_MS = 6000;
 
 export const state = {
@@ -184,11 +184,13 @@ export const els = {
 };
 
 let toastTimer = null;
-export function showToast(msg) {
+export function showToast(msg, duration = 2200) {
   els.toast.textContent = msg;
   els.toast.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2200);
+  if (duration > 0) {
+    toastTimer = setTimeout(() => els.toast.classList.remove('show'), duration);
+  }
 }
 
 export function isPaginatedMode(mode = state.settings.pageMode) {
@@ -237,7 +239,14 @@ export function terminateParserWorker(reasonError = null) {
 
 export function ensureParserWorker() {
   if (parserWorker) return parserWorker;
-  const w = new Worker(new URL('./parserWorker.js', import.meta.url), { type: 'module' });
+  let w;
+  try {
+    w = new Worker(new URL('./parserWorker.js', import.meta.url), { type: 'module' });
+  } catch (err) {
+    const unsupportedErr = new Error(err?.message || '当前浏览器不支持模块 Worker');
+    unsupportedErr.code = 'WORKER_UNSUPPORTED';
+    throw unsupportedErr;
+  }
   w._cachedTextKey = null;
   w.addEventListener('message', (e) => {
     const data = e.data || {};
@@ -255,6 +264,7 @@ export function ensureParserWorker() {
   });
   w.addEventListener('error', (err) => {
     const errorObj = new Error(err?.message || '分章线程运行错误');
+    errorObj.code = 'WORKER_ERROR';
     terminateParserWorker(errorObj);
   });
   parserWorker = w;
@@ -277,7 +287,10 @@ export function runParserWorkerTask(
 
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      const timeoutErr = new Error('正则回溯过慢，请简化表达式');
+      const timeoutMsg = payload?.type === 'importBuffer'
+        ? '文件过大或分章解析超时，请重试'
+        : '正则回溯过慢，请简化表达式';
+      const timeoutErr = new Error(timeoutMsg);
       timeoutErr.code = 'WORKER_TIMEOUT';
       terminateParserWorker(timeoutErr);
     }, timeoutMs);

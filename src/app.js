@@ -1,7 +1,7 @@
 import { initAiPanel, syncAiPanel } from './aiPanel.js';
 import { closeParagraphMenu, initAnnotations, updateNoteCount } from './annotations.js';
 import { initBackup } from './backup.js';
-import { initBookshelf, openBookById, renderBookshelf, renderBookshelfStats } from './bookshelf.js';
+import { initBookshelf, activateLoadedBook, openBookById, renderBookshelf, renderBookshelfStats } from './bookshelf.js';
 import { parseNovelText } from './chapterParser.js';
 import {
   initPaginator,
@@ -431,6 +431,54 @@ function bindTopLevelEvents() {
   });
 }
 
+const BOOT_GUARD_KEY = 'mojuan_reader_opening_book_v1';
+
+function readBootGuard() {
+  try {
+    return localStorage.getItem(BOOT_GUARD_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setBootGuard(bookId) {
+  try {
+    if (bookId) {
+      localStorage.setItem(BOOT_GUARD_KEY, String(bookId));
+    } else {
+      localStorage.removeItem(BOOT_GUARD_KEY);
+    }
+  } catch {
+    // 忽略存储限制
+  }
+}
+
+function createSampleBookObject() {
+  const parsed = parseNovelText(SAMPLE_BOOK_TEXT, SAMPLE_BOOK_TITLE);
+  return {
+    id: SAMPLE_BOOK_ID,
+    title: parsed.title,
+    chapters: parsed.chapters,
+    autoDetected: parsed.autoDetected,
+    bookmarks: [],
+    notes: [],
+    lastChapterIndex: 0,
+    lastScrollTop: 0,
+    lastProgressRatio: 0,
+    _contentVersion: 1
+  };
+}
+
+function scheduleClearBootGuard(expectedBookId) {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (readBootGuard() === expectedBookId) {
+        setBootGuard('');
+      }
+    });
+  });
+}
+
 async function init() {
   initPaginator({
     onGoToChapter: goToChapter,
@@ -502,29 +550,61 @@ async function init() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // 初始化内置示例小说（仅检测 book_meta，避免每次启动全量读取示例正文）
-  const sampleMeta = await getBookMeta(SAMPLE_BOOK_ID);
-  if (!sampleMeta) {
-    const parsed = parseNovelText(SAMPLE_BOOK_TEXT, SAMPLE_BOOK_TITLE);
-    const sample = {
-      id: SAMPLE_BOOK_ID,
-      title: parsed.title,
-      chapters: parsed.chapters,
-      autoDetected: parsed.autoDetected,
-      bookmarks: [],
-      notes: [],
-      lastChapterIndex: 0,
-      lastScrollTop: 0,
-      lastProgressRatio: 0,
-      _contentVersion: 1
-    };
-    await saveBook(sample);
+  let recoveredFromCrash = false;
+  let storageFallback = false;
+
+  try {
+    // 初始化内置示例小说（仅检测 book_meta，避免每次启动全量读取示例正文）
+    const sampleMeta = await getBookMeta(SAMPLE_BOOK_ID);
+    if (!sampleMeta) {
+      await saveBook(createSampleBookObject(), { preNormalized: true });
+    }
+
+    let targetId = state.settings.currentBookId || DEFAULT_SETTINGS.currentBookId;
+    const crashedBookId = readBootGuard();
+    if (crashedBookId && crashedBookId === targetId && targetId !== SAMPLE_BOOK_ID) {
+      // 上次打开该书时页面异常卡死或闪退，自动跳过以防陷入无限加载死循环
+      recoveredFromCrash = true;
+      targetId = SAMPLE_BOOK_ID;
+      state.settings.currentBookId = SAMPLE_BOOK_ID;
+      saveSettings(state.settings);
+      setBootGuard('');
+    }
+
+    let opened = false;
+    if (targetId !== SAMPLE_BOOK_ID) {
+      setBootGuard(targetId);
+      try {
+        opened = await openBookById(targetId);
+      } catch (openErr) {
+        console.error('打开上次阅读书籍失败，回退示例书:', openErr);
+        opened = false;
+      }
+      if (opened) {
+        scheduleClearBootGuard(targetId);
+      } else {
+        setBootGuard('');
+        recoveredFromCrash = true;
+      }
+    }
+
+    if (!opened) {
+      const sampleOpened = await openBookById(SAMPLE_BOOK_ID);
+      if (!sampleOpened) {
+        activateLoadedBook(createSampleBookObject());
+      }
+    }
+  } catch (initErr) {
+    console.error('本地存储初始化失败，已降级为内存示例模式:', initErr);
+    setBootGuard('');
+    storageFallback = true;
+    activateLoadedBook(createSampleBookObject());
   }
 
-  const targetId = state.settings.currentBookId || DEFAULT_SETTINGS.currentBookId;
-  const opened = await openBookById(targetId);
-  if (!opened && targetId !== SAMPLE_BOOK_ID) {
-    await openBookById(SAMPLE_BOOK_ID);
+  if (storageFallback) {
+    showToast('本地存储异常，已临时加载示例书（可尝试清理浏览器缓存）');
+  } else if (recoveredFromCrash) {
+    showToast('上次打开书籍时发生异常，已自动恢复（可在书架删除问题书籍）');
   }
 }
 

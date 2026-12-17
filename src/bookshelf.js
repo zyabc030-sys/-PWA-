@@ -1,3 +1,4 @@
+import { decodeTextBuffer, parseNovelText } from './chapterParser.js';
 import { getChapterRemainingEta, getReadingStatsSummary } from './readingStats.js';
 import { SAMPLE_BOOK_ID } from './sampleNovel.js';
 import {
@@ -15,6 +16,10 @@ import {
   saveBook,
   saveSettings
 } from './storage.js';
+
+const BOOT_GUARD_KEY = 'mojuan_reader_opening_book_v1';
+const MAX_RECOMMENDED_TXT_BYTES = 35 * 1024 * 1024;
+let isImporting = false;
 
 let hooks = {
   onRenderChapter: () => {},
@@ -41,7 +46,13 @@ export function renderBookshelfStats() {
 // ===========================
 export async function renderBookshelf() {
   renderBookshelfStats();
-  state.books = await getAllBooks();
+  try {
+    state.books = await getAllBooks();
+  } catch (err) {
+    console.error('读取书架列表失败:', err);
+    showToast(err?.message || '读取书架失败，请重试');
+    return;
+  }
   const frag = document.createDocumentFragment();
 
   for (const book of state.books) {
@@ -78,9 +89,18 @@ export async function renderBookshelf() {
     card.querySelector('.book-card-title').textContent = book.title;
 
     card.addEventListener('click', async () => {
-      await openBookById(book.id);
-      hooks.onOpenPanel(null);
-      hooks.onSetHudVisible(false);
+      try {
+        const ok = await openBookById(book.id);
+        if (!ok) {
+          showToast('书籍内容缺失或已损坏，建议删除后重新导入');
+          return;
+        }
+        hooks.onOpenPanel(null);
+        hooks.onSetHudVisible(false);
+      } catch (err) {
+        console.error('打开书籍失败:', err);
+        showToast(err?.message || '打开书籍失败，请重试');
+      }
     });
 
     const delBtn = card.querySelector('.book-delete-btn');
@@ -128,17 +148,46 @@ export async function openBookById(id) {
   return activateLoadedBook(book);
 }
 
+function setOpeningGuard(bookId) {
+  try {
+    if (bookId) {
+      localStorage.setItem(BOOT_GUARD_KEY, String(bookId));
+    } else {
+      localStorage.removeItem(BOOT_GUARD_KEY);
+    }
+  } catch {
+    // 忽略存储限制
+  }
+}
+
 export async function handleImportFile(file) {
   if (!file) return;
+  if (isImporting) {
+    showToast('正在导入上一本书，请稍候...');
+    return;
+  }
+
+  if (file.size > MAX_RECOMMENDED_TXT_BYTES) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    showToast(`文件过大（${mb}MB），手机端可能内存不足，建议先拆分后再导入`, 4000);
+    return;
+  }
+
+  isImporting = true;
+  const title = file.name.replace(/\.txt$/i, '').trim() || '未命名小说';
+  const shortTitle = title.length > 14 ? `${title.slice(0, 14)}…` : title;
+
   try {
-    const title = file.name.replace(/\.txt$/i, '').trim() || '未命名小说';
+    showToast(`正在读取《${shortTitle}》...`, 0);
     const customRegexStr = (state.settings.customChapterRegex || '').trim();
     const customRegexMode = state.settings.customRegexMode || 'append';
     let parsed = null;
     let fellBackFromSlowRegex = false;
 
+    const buffer = await file.arrayBuffer();
+    showToast(`正在识别《${shortTitle}》章节...`, 0);
+
     try {
-      const buffer = await file.arrayBuffer();
       parsed = await runParserWorkerTask(
         {
           type: 'importBuffer',
@@ -167,6 +216,14 @@ export async function handleImportFile(file) {
             transfer: [retryBuffer]
           }
         );
+      } else if (workerErr?.code === 'WORKER_UNSUPPORTED' || workerErr?.code === 'WORKER_ERROR') {
+        // 兼容不支持 Module Worker 的手机 WebView：回退主线程解析
+        const fallbackBuffer = buffer.byteLength > 0 ? buffer : await file.arrayBuffer();
+        const text = decodeTextBuffer(fallbackBuffer);
+        parsed = parseNovelText(text, title, {
+          customRegexStr: '',
+          customRegexMode: 'append'
+        });
       } else {
         throw workerErr;
       }
@@ -185,8 +242,24 @@ export async function handleImportFile(file) {
       _contentVersion: 1
     };
 
-    await saveBook(newBook);
+    showToast(`正在保存《${shortTitle}》（共 ${parsed.chapters.length} 章）...`, 0);
+    await saveBook(newBook, { preNormalized: true });
+
+    // 写入崩溃哨兵：若首屏渲染该书导致手机浏览器异常卡死/闪退，下次进入自动恢复示例书
+    setOpeningGuard(newBook.id);
     activateLoadedBook(newBook);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        try {
+          if (localStorage.getItem(BOOT_GUARD_KEY) === newBook.id) {
+            setOpeningGuard('');
+          }
+        } catch {
+          // 忽略存储限制
+        }
+      });
+    });
+
     hooks.onOpenPanel(null);
     hooks.onSetHudVisible(false);
 
@@ -202,7 +275,13 @@ export async function handleImportFile(file) {
   } catch (err) {
     if (err?.code === 'SUPERSEDED') return;
     console.error(err);
-    showToast(err?.code === 'WORKER_TIMEOUT' ? err.message : '导入失败，请确认文件为 TXT 纯文本');
+    if (err?.code === 'QUOTA_EXCEEDED' || err?.code === 'WORKER_TIMEOUT' || err?.code === 'IDB_TIMEOUT') {
+      showToast(err.message, 3600);
+    } else {
+      showToast('导入失败，请确认文件为 TXT 纯文本且手机存储充足', 3200);
+    }
+  } finally {
+    isImporting = false;
   }
 }
 
@@ -210,15 +289,25 @@ export function initBookshelf(nextHooks = {}) {
   hooks = { ...hooks, ...nextHooks };
 
   // 导入 TXT
-  const triggerImport = () => els.txtFileInput.click();
+  const triggerImport = () => {
+    if (isImporting) {
+      showToast('正在导入中，请稍候...');
+      return;
+    }
+    els.txtFileInput.click();
+  };
   els.btnImportTxt.addEventListener('click', triggerImport);
   els.btnDesktopImport.addEventListener('click', triggerImport);
   els.btnDrawerImport.addEventListener('click', triggerImport);
 
-  els.txtFileInput.addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
-    if (file) handleImportFile(file);
-    e.target.value = '';
+  els.txtFileInput.addEventListener('change', async (e) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    try {
+      if (file) await handleImportFile(file);
+    } finally {
+      input.value = '';
+    }
   });
 
   // 支持电脑端直接拖入 TXT 文件预览

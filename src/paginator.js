@@ -611,7 +611,10 @@ export function recalcPagination(targetRatio = null, targetPage = null, skipPers
   if (!isPaginatedMode() || !state.currentBook) return;
 
   const viewportWidth = els.readerViewport.clientWidth;
-  if (viewportWidth <= 0) return;
+  if (viewportWidth <= 0) {
+    updateStatusBar();
+    return;
+  }
 
   const padX = Number(state.settings.pagePaddingX) || 22;
   const pageGap = padX * 2;
@@ -672,6 +675,7 @@ export function renderChapter(chapterIndex, opts = {}) {
   state.currentChapterIndex = safeIndex;
 
   els.hudBookTitle.textContent = book.title;
+  els.statusChapterName.textContent = book.chapters[safeIndex]?.title || `第 ${safeIndex + 1} 章`;
   els.btnPrevChapter.disabled = safeIndex <= 0;
   els.btnNextChapter.disabled = safeIndex >= book.chapters.length - 1;
 
